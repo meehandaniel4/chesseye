@@ -1,0 +1,32 @@
+{
+  "name": "ChessEye",
+  "identifier": "com.danny.chesseye.source",
+  "subtitle": "Screenshot in, best move out",
+  "iconURL": "https://raw.githubusercontent.com/meehandaniel4/chesseye/main/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+  "apps": [
+    {
+      "name": "ChessEye",
+      "bundleIdentifier": "com.danny.chesseye",
+      "developerName": "Danny",
+      "subtitle": "Find the best chess move from a screenshot",
+      "localizedDescription": "Pick a chess screenshot and ChessEye reads the board and shows Stockfish's best moves — fully on-device.",
+      "iconURL": "https://raw.githubusercontent.com/meehandaniel4/chesseye/main/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+      "tintColor": "3DDC97",
+      "version": "1.0.5",
+      "versionDate": "2026-12-04",
+      "downloadURL": "https://github.com/meehandaniel4/chesseye/releases/latest/download/ChessEye.ipa",
+      "size": 66000000,
+      "versions": [
+        {
+          "version": "1.0.5",
+          "date": "2026-12-04",
+          "downloadURL": "https://github.com/meehandaniel4/chesseye/releases/latest/download/ChessEye.ipa",
+          "size": 66000000,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {"entitlements": [], "privacy": {}}
+    }
+  ],
+  "news": []
+}
