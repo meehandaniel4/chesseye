@@ -73,7 +73,7 @@ struct Board: Equatable {
 
     // MARK: FEN
 
-    func fen(whiteToMove: Bool) -> String {
+    func fen(whiteToMove: Bool, castling: String? = nil, ep: Int? = nil) -> String {
         var rows: [String] = []
         for rank in stride(from: 7, through: 0, by: -1) {
             var row = ""
@@ -89,6 +89,16 @@ struct Board: Equatable {
             if empty > 0 { row += String(empty) }
             rows.append(row)
         }
+        // Only keep rights whose king and rook are still in place, so Stockfish gets a valid FEN.
+        let possible = inferredCastling
+        let rights = (castling ?? possible).filter { possible.contains($0) }
+        let castle = rights.isEmpty ? "-" : rights
+        let epText = ep.map { Board.name($0) } ?? "-"
+        return "\(rows.joined(separator: "/")) \(whiteToMove ? "w" : "b") \(castle) \(epText) 0 1"
+    }
+
+    /// Castling rights guessed from kings and rooks still on their home squares.
+    var inferredCastling: String {
         var castling = ""
         let wk = Piece(type: "K", color: .white), wr = Piece(type: "R", color: .white)
         let bk = Piece(type: "K", color: .black), br = Piece(type: "R", color: .black)
@@ -100,8 +110,7 @@ struct Board: Equatable {
             if squares[63] == br { castling += "k" }
             if squares[56] == br { castling += "q" }
         }
-        if castling.isEmpty { castling = "-" }
-        return "\(rows.joined(separator: "/")) \(whiteToMove ? "w" : "b") \(castling) - 0 1"
+        return castling
     }
 
     // MARK: Validation
@@ -212,6 +221,132 @@ struct Board: Equatable {
         for mv in pv.prefix(limit) {
             out.append(b.moveLabel(mv))
             b = b.applying(mv)
+        }
+        return out
+    }
+}
+
+/// A board plus the state needed to play moves on it.
+struct GameState: Equatable {
+    var board: Board
+    var whiteToMove: Bool
+    var castling: String
+    var ep: Int?
+
+    var side: PieceColor { whiteToMove ? .white : .black }
+    var fen: String { board.fen(whiteToMove: whiteToMove, castling: castling, ep: ep) }
+
+    /// Legal destination squares for the piece on `from`.
+    func legalTargets(from: Int) -> [Int] {
+        guard let p = board[from], p.color == side else { return [] }
+        return pseudoTargets(from: from, piece: p).filter { to in
+            let next = board.applying(uci(from, to, promo: needsPromotion(from: from, to: to) ? "q" : nil))
+            guard let k = next.kingSquare(side) else { return true }
+            return !next.isAttacked(k, by: side.opposite)
+        }
+    }
+
+    func needsPromotion(from: Int, to: Int) -> Bool {
+        board[from]?.type == "P" && (to / 8 == 7 || to / 8 == 0)
+    }
+
+    func uci(_ from: Int, _ to: Int, promo: Character?) -> String {
+        Board.name(from) + Board.name(to) + (promo.map { String($0).lowercased() } ?? "")
+    }
+
+    /// Plays a move and returns the new state plus its label (e.g. "Nf3").
+    func playing(_ uciMove: String) -> (state: GameState, label: String)? {
+        guard let m = UCIMove(uciMove), let p = board[m.from] else { return nil }
+        var label = board.moveLabel(uciMove)
+        var next = self
+        next.board = board.applying(uciMove)
+        next.whiteToMove.toggle()
+        // castling rights
+        var rights = castling
+        func drop(_ chars: String) { rights.removeAll { chars.contains($0) } }
+        if p.type == "K" { drop(p.color == .white ? "KQ" : "kq") }
+        for sq in [m.from, m.to] {
+            switch sq {
+            case 0: drop("Q")
+            case 7: drop("K")
+            case 56: drop("q")
+            case 63: drop("k")
+            default: break
+            }
+        }
+        next.castling = rights
+        // en passant square after a double pawn push
+        next.ep = (p.type == "P" && abs(m.to - m.from) == 16) ? (m.from + m.to) / 2 : nil
+        // check / mate suffix
+        if let k = next.board.kingSquare(next.side), next.board.isAttacked(k, by: next.side.opposite) {
+            let hasMove = (0..<64).contains { next.board[$0]?.color == next.side && !next.legalTargets(from: $0).isEmpty }
+            label += hasMove ? "+" : "#"
+        }
+        return (next, label)
+    }
+
+    private func pseudoTargets(from: Int, piece p: Piece) -> [Int] {
+        let f = from % 8, r = from / 8
+        var out: [Int] = []
+        func at(_ ff: Int, _ rr: Int) -> Int? {
+            (0..<8).contains(ff) && (0..<8).contains(rr) ? rr * 8 + ff : nil
+        }
+        func addIfNotOwn(_ sq: Int?) {
+            guard let sq else { return }
+            if board[sq]?.color != p.color { out.append(sq) }
+        }
+        switch p.type {
+        case "P":
+            let dir = p.color == .white ? 1 : -1
+            let startRank = p.color == .white ? 1 : 6
+            if let one = at(f, r + dir), board[one] == nil {
+                out.append(one)
+                if r == startRank, let two = at(f, r + 2 * dir), board[two] == nil { out.append(two) }
+            }
+            for df in [-1, 1] {
+                guard let cap = at(f + df, r + dir) else { continue }
+                if let q = board[cap], q.color != p.color { out.append(cap) }
+                else if cap == ep { out.append(cap) }
+            }
+        case "N":
+            for (df, dr) in [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)] {
+                addIfNotOwn(at(f + df, r + dr))
+            }
+        case "K":
+            for df in -1...1 {
+                for dr in -1...1 where df != 0 || dr != 0 { addIfNotOwn(at(f + df, r + dr)) }
+            }
+            // castling
+            let home = p.color == .white ? 4 : 60
+            let enemy = p.color.opposite
+            if from == home && !board.isAttacked(home, by: enemy) {
+                let (k, q): (Character, Character) = p.color == .white ? ("K", "Q") : ("k", "q")
+                let rook = Piece(type: "R", color: p.color)
+                if castling.contains(k), board[home + 3] == rook, board[home + 1] == nil, board[home + 2] == nil,
+                   !board.isAttacked(home + 1, by: enemy) {
+                    out.append(home + 2)
+                }
+                if castling.contains(q), board[home - 4] == rook, board[home - 1] == nil, board[home - 2] == nil,
+                   board[home - 3] == nil, !board.isAttacked(home - 1, by: enemy) {
+                    out.append(home - 2)
+                }
+            }
+        default:
+            var dirs: [(Int, Int)] = []
+            if p.type == "R" || p.type == "Q" { dirs += [(1, 0), (-1, 0), (0, 1), (0, -1)] }
+            if p.type == "B" || p.type == "Q" { dirs += [(1, 1), (1, -1), (-1, 1), (-1, -1)] }
+            for (df, dr) in dirs {
+                var ff = f + df, rr = r + dr
+                while let sq = at(ff, rr) {
+                    if let q = board[sq] {
+                        if q.color != p.color { out.append(sq) }
+                        break
+                    }
+                    out.append(sq)
+                    ff += df
+                    rr += dr
+                }
+            }
         }
         return out
     }

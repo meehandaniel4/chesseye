@@ -15,6 +15,22 @@ struct ChessEyeApp: App {
     }
 }
 
+/// One played move, with the state from before it so it can be undone.
+struct PlayedMove {
+    var board: Board
+    var whiteToMove: Bool
+    var castling: String?
+    var ep: Int?
+    var lastMove: UCIMove?
+    var label: String
+}
+
+struct PromotionRequest: Identifiable {
+    var id: Int { from * 64 + to }
+    var from: Int
+    var to: Int
+}
+
 struct ContentView: View {
     @StateObject private var engine = StockfishEngine.shared
 
@@ -29,6 +45,13 @@ struct ContentView: View {
     @State private var scannedBoard: Board?
     @State private var scanFeatures: [Int: Recognizer.Features] = [:]
     @State private var learnedCount = LearnedPieces.count
+    // playing moves on the board
+    @State private var castling: String?        // nil = work it out from the board
+    @State private var ep: Int?
+    @State private var selected: Int?
+    @State private var history: [PlayedMove] = []
+    @State private var lastMove: UCIMove?
+    @State private var promotion: PromotionRequest?
     @State private var screenshot: UIImage?
     @State private var showScreenshot = false
     @State private var toast: String?
@@ -140,7 +163,7 @@ struct ContentView: View {
             Button { scanFeatures = [:]; replaceBoard(Board.startingPosition, bottom: true) } label: {
                 Label("Starting Position", systemImage: "square.grid.3x3.fill")
             }
-            Button(role: .destructive) { scanFeatures = [:]; board = Board(); editing = true; engine.stop() } label: {
+            Button(role: .destructive) { scanFeatures = [:]; clearMoves(); board = Board(); editing = true; engine.stop() } label: {
                 Label("Clear Board", systemImage: "trash")
             }
             Divider()
@@ -236,14 +259,34 @@ struct ContentView: View {
         let problem = board.problem(whiteToMove: whiteToMove)
         let best = problem == nil ? engine.bestLine : nil
 
+        let state = gameState(board)
+        let targets = selected.map { Set(state.legalTargets(from: $0)) } ?? []
+
         HStack(spacing: 10) {
             EvalBar(whiteShare: best?.whiteShare ?? 0.5, whiteAtBottom: whiteAtBottom)
             BoardView(board: board, whiteAtBottom: whiteAtBottom,
-                      arrow: editing ? nil : best?.pv.first.flatMap(UCIMove.init),
-                      onTap: editing ? { sq in paint(sq) } : nil)
+                      arrow: editing || selected != nil ? nil : best?.pv.first.flatMap(UCIMove.init),
+                      selected: editing ? nil : selected,
+                      targets: editing ? [] : targets,
+                      lastMove: editing ? nil : lastMove,
+                      onTap: { sq in editing ? paint(sq) : tap(sq, state: state, targets: targets) })
+        }
+        .confirmationDialog("Promote to", isPresented: Binding(get: { promotion != nil }, set: { if !$0 { promotion = nil } }),
+                            titleVisibility: .visible) {
+            ForEach(["Queen", "Rook", "Bishop", "Knight"], id: \.self) { name in
+                Button(name) {
+                    if let p = promotion {
+                        let letter: Character = name == "Knight" ? "n" : Character(name.prefix(1).lowercased())
+                        play(state.uci(p.from, p.to, promo: letter))
+                    }
+                    promotion = nil
+                }
+            }
         }
 
         controls
+
+        if !editing { moveStrip }
 
         if editing {
             palette
@@ -252,6 +295,110 @@ struct ContentView: View {
         } else {
             movesCard(board)
         }
+    }
+
+    private var moveStrip: some View {
+        HStack(spacing: 10) {
+            iconButton("arrow.uturn.backward") { undo() }
+                .disabled(history.isEmpty)
+                .opacity(history.isEmpty ? 0.4 : 1)
+            if history.isEmpty {
+                Text("Tap a piece to play your move or theirs")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                Spacer()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(moveTokens.enumerated()), id: \.offset) { i, token in
+                                Text(token)
+                                    .font(.system(.footnote, design: .rounded).weight(token.hasSuffix(".") ? .regular : .semibold))
+                                    .foregroundStyle(token.hasSuffix(".") ? Theme.muted : Color.white)
+                                    .id(i)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                    .onChange(of: history.count) { _, _ in
+                        withAnimation { proxy.scrollTo(moveTokens.count - 1, anchor: .trailing) }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// "1." "e4" "e5" "2." "Nf3" … (starts with "1..." when Black moved first)
+    private var moveTokens: [String] {
+        var out: [String] = []
+        var number = 1
+        for (i, m) in history.enumerated() {
+            if m.whiteToMove {
+                out.append("\(number).")
+            } else if i == 0 {
+                out.append("\(number)...")
+            }
+            out.append(m.label)
+            if !m.whiteToMove { number += 1 }
+        }
+        return out
+    }
+
+    private func gameState(_ b: Board) -> GameState {
+        GameState(board: b, whiteToMove: whiteToMove, castling: castling ?? b.inferredCastling, ep: ep)
+    }
+
+    private func tap(_ sq: Int, state: GameState, targets: Set<Int>) {
+        if let from = selected, targets.contains(sq) {
+            selected = nil
+            if state.needsPromotion(from: from, to: sq) {
+                promotion = PromotionRequest(from: from, to: sq)
+            } else {
+                play(state.uci(from, sq, promo: nil))
+            }
+        } else if selected != sq, state.board[sq]?.color == state.side {
+            selected = sq
+            UISelectionFeedbackGenerator().selectionChanged()
+        } else {
+            selected = nil
+        }
+    }
+
+    /// Plays a UCI move on the board (yours, theirs, or the engine's).
+    private func play(_ uci: String) {
+        guard let b = board, let result = gameState(b).playing(uci) else { return }
+        history.append(PlayedMove(board: b, whiteToMove: whiteToMove, castling: castling, ep: ep,
+                                  lastMove: lastMove, label: result.label))
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeInOut(duration: 0.15)) {
+            board = result.state.board
+            lastMove = UCIMove(uci)
+        }
+        castling = result.state.castling
+        ep = result.state.ep
+        selected = nil
+        whiteToMove = result.state.whiteToMove   // onChange re-runs Stockfish
+    }
+
+    private func undo() {
+        guard let last = history.popLast() else { return }
+        board = last.board
+        castling = last.castling
+        ep = last.ep
+        lastMove = last.lastMove
+        selected = nil
+        whiteToMove = last.whiteToMove   // onChange re-runs Stockfish
+    }
+
+    private func clearMoves() {
+        history = []
+        lastMove = nil
+        castling = nil
+        ep = nil
+        selected = nil
     }
 
     private var controls: some View {
@@ -267,12 +414,13 @@ struct ContentView: View {
                 whiteAtBottom.toggle()
             }
             iconButton("arrow.counterclockwise") {
-                if let scannedBoard { board = scannedBoard; editing = false; runEngine() }
+                if let scannedBoard { clearMoves(); board = scannedBoard; editing = false; runEngine() }
             }
-            .disabled(scannedBoard == nil || board == scannedBoard)
-            .opacity(scannedBoard == nil || board == scannedBoard ? 0.4 : 1)
+            .disabled(scannedBoard == nil || (board == scannedBoard && history.isEmpty))
+            .opacity(scannedBoard == nil || (board == scannedBoard && history.isEmpty) ? 0.4 : 1)
             iconButton(editing ? "checkmark" : "pencil", highlighted: editing) {
                 editing.toggle()
+                clearMoves()
                 if !editing { learnCorrections(); runEngine() } else { engine.stop() }
             }
         }
@@ -329,6 +477,15 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Best moves").font(.headline)
+                if let move = engine.bestLine?.pv.first {
+                    Button { play(move) } label: {
+                        Label("Play", systemImage: "play.fill")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Theme.accent, in: Capsule())
+                            .foregroundStyle(Color.black)
+                    }
+                }
                 Spacer()
                 if engine.isThinking {
                     ProgressView().controlSize(.small).tint(Theme.accent)
@@ -384,6 +541,7 @@ struct ContentView: View {
     private func goHome() {
         engine.stop()
         scanFeatures = [:]
+        clearMoves()
         withAnimation(.easeInOut(duration: 0.25)) {
             board = nil
             scannedBoard = nil
@@ -395,6 +553,7 @@ struct ContentView: View {
 
     /// Replace the position but keep the scan around for Reset.
     private func replaceBoard(_ b: Board, bottom: Bool) {
+        clearMoves()
         board = b
         whiteAtBottom = bottom
         editing = false
@@ -425,6 +584,7 @@ struct ContentView: View {
     /// while the pieces stay where they are on screen.
     private func fixUpsideDown() {
         guard let b = board else { return }
+        clearMoves()
         board = b.rotated
         scannedBoard = scannedBoard?.rotated
         scanFeatures = Dictionary(uniqueKeysWithValues: scanFeatures.map { (63 - $0.key, $0.value) })
@@ -436,17 +596,18 @@ struct ContentView: View {
 
     private func copyFEN() {
         guard let board else { return }
-        UIPasteboard.general.string = board.fen(whiteToMove: whiteToMove)
+        UIPasteboard.general.string = gameState(board).fen
         showToast("FEN copied")
     }
 
     private func openInLichess() {
         guard let board else { return }
-        let fen = board.fen(whiteToMove: whiteToMove).replacingOccurrences(of: " ", with: "_")
+        let fen = gameState(board).fen.replacingOccurrences(of: " ", with: "_")
         if let url = URL(string: "https://lichess.org/analysis/standard/\(fen)") { openURL(url) }
     }
 
     private func setBoard(_ b: Board, whiteAtBottom bottom: Bool) {
+        clearMoves()
         board = b
         whiteAtBottom = bottom
         whiteToMove = bottom
@@ -461,7 +622,7 @@ struct ContentView: View {
             engine.stop()
             return
         }
-        engine.analyze(fen: board.fen(whiteToMove: whiteToMove), whiteToMove: whiteToMove, seconds: seconds ?? thinkTime)
+        engine.analyze(fen: gameState(board).fen, whiteToMove: whiteToMove, seconds: seconds ?? thinkTime)
     }
 
     private func pasteImage() {

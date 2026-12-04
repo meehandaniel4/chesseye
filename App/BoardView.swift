@@ -14,6 +14,9 @@ struct BoardView: View {
     let board: Board
     let whiteAtBottom: Bool
     var arrow: UCIMove?
+    var selected: Int? = nil
+    var targets: Set<Int> = []
+    var lastMove: UCIMove? = nil
     var onTap: ((Int) -> Void)?
 
     /// Board index shown at display row/col (row 0 = top).
@@ -58,16 +61,30 @@ struct BoardView: View {
         let sq = index(row: row, col: col)
         let isLight = (row + col) % 2 == 0
         let highlighted = arrow.map { $0.from == sq || $0.to == sq } ?? false
+        let wasMoved = lastMove.map { $0.from == sq || $0.to == sq } ?? false
         ZStack {
             Rectangle().fill(isLight ? Theme.light : Theme.dark)
+            if wasMoved {
+                Rectangle().fill(Color(red: 0.98, green: 0.84, blue: 0.3).opacity(0.45))
+            }
             if highlighted {
                 Rectangle().fill(Theme.accent.opacity(0.28))
+            }
+            if selected == sq {
+                Rectangle().fill(Theme.accent.opacity(0.5))
             }
             if let p = board[sq] {
                 Image(p.imageName)
                     .resizable()
                     .interpolation(.high)
                     .padding(cell * 0.04)
+            }
+            if targets.contains(sq) {
+                if board[sq] == nil {
+                    Circle().fill(Color.black.opacity(0.22)).frame(width: cell * 0.3, height: cell * 0.3)
+                } else {
+                    Circle().stroke(Color.black.opacity(0.25), lineWidth: cell * 0.08).padding(cell * 0.04)
+                }
             }
             // coordinates
             if col == 0 {
