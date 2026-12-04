@@ -52,6 +52,7 @@ struct ContentView: View {
     @State private var history: [PlayedMove] = []
     @State private var lastMove: UCIMove?
     @State private var promotion: PromotionRequest?
+    @State private var pickingKing = false
     @State private var screenshot: UIImage?
     @State private var showScreenshot = false
     @State private var toast: String?
@@ -266,10 +267,14 @@ struct ContentView: View {
             EvalBar(whiteShare: best?.whiteShare ?? 0.5, whiteAtBottom: whiteAtBottom)
             BoardView(board: board, whiteAtBottom: whiteAtBottom,
                       arrow: editing || selected != nil ? nil : best?.pv.first.flatMap(UCIMove.init),
-                      selected: editing ? nil : selected,
+                      selected: editing || pickingKing ? nil : selected,
                       targets: editing ? [] : targets,
                       lastMove: editing ? nil : lastMove,
-                      onTap: { sq in editing ? paint(sq) : tap(sq, state: state, targets: targets) })
+                      onTap: { sq in
+                          if editing { paint(sq) }
+                          else if pickingKing { chooseKing(sq) }
+                          else { tap(sq, state: state, targets: targets) }
+                      })
         }
         .confirmationDialog("Promote to", isPresented: Binding(get: { promotion != nil }, set: { if !$0 { promotion = nil } }),
                             titleVisibility: .visible) {
@@ -286,15 +291,82 @@ struct ContentView: View {
 
         controls
 
-        if !editing { moveStrip }
+        if pickingKing {
+            kingPrompt
+        } else if !editing {
+            moveStrip
+        }
 
         if editing {
             palette
+        } else if pickingKing {
+            EmptyView()
         } else if let problem {
             errorBanner(problem)
         } else {
             movesCard(board)
         }
+    }
+
+    private var kingPrompt: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "crown.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(Color.yellow)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Tap your king").font(.subheadline.weight(.bold))
+                Text("So I know which side you're playing")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            Button("Skip") { pickingKing = false }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+        }
+        .padding(14)
+        .background(Color.yellow.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.yellow.opacity(0.35)))
+    }
+
+    /// The user tapped their king: set their side, fix the orientation, and if the
+    /// piece wasn't read as a king, make it one.
+    private func chooseKing(_ sq: Int) {
+        guard var b = board, let p = b[sq] else {
+            showToast("Tap a piece — your king")
+            return
+        }
+        let mine = p.color
+        let row = whiteAtBottom ? 7 - sq / 8 : sq / 8
+        let tappedInBottomHalf = row >= 4
+
+        // Piece wasn't read as a king → make it the king, swap the old "king" to its type.
+        if p.type != "K" {
+            let oldKing = b.kingSquare(mine)
+            b[sq] = Piece(type: "K", color: mine)
+            if let k = oldKing { b[k] = Piece(type: p.type, color: mine) }
+            board = b
+            learnCorrections()
+        }
+        clearMoves()
+        if tappedInBottomHalf {
+            // Your king is at the bottom of the screenshot, so your colour must be at the bottom.
+            if whiteAtBottom != (mine == .white) { rotatePosition() }
+        } else {
+            whiteAtBottom = mine == .white
+        }
+        pickingKing = false
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        showToast("You're playing \(mine == .white ? "White" : "Black")")
+        if whiteToMove != (mine == .white) { whiteToMove = mine == .white } else { runEngine() }
+    }
+
+    /// Turn the position 180° while pieces stay where they are on screen.
+    private func rotatePosition() {
+        board = board?.rotated
+        scannedBoard = scannedBoard?.rotated
+        scanFeatures = Dictionary(uniqueKeysWithValues: scanFeatures.map { (63 - $0.key, $0.value) })
+        whiteAtBottom.toggle()
     }
 
     private var moveStrip: some View {
@@ -404,8 +476,8 @@ struct ContentView: View {
     private var controls: some View {
         HStack(spacing: 10) {
             Picker("To move", selection: $whiteToMove) {
-                Text("White to move").tag(true)
-                Text("Black to move").tag(false)
+                Text("White ▸").tag(true)
+                Text("Black ▸").tag(false)
             }
             .pickerStyle(.segmented)
             .onChange(of: whiteToMove) { _, _ in runEngine() }
@@ -418,7 +490,13 @@ struct ContentView: View {
             }
             .disabled(scannedBoard == nil || (board == scannedBoard && history.isEmpty))
             .opacity(scannedBoard == nil || (board == scannedBoard && history.isEmpty) ? 0.4 : 1)
+            iconButton("crown", highlighted: pickingKing) {
+                editing = false
+                selected = nil
+                pickingKing.toggle()
+            }
             iconButton(editing ? "checkmark" : "pencil", highlighted: editing) {
+                pickingKing = false
                 editing.toggle()
                 clearMoves()
                 if !editing { learnCorrections(); runEngine() } else { engine.stop() }
@@ -542,6 +620,7 @@ struct ContentView: View {
         engine.stop()
         scanFeatures = [:]
         clearMoves()
+        pickingKing = false
         withAnimation(.easeInOut(duration: 0.25)) {
             board = nil
             scannedBoard = nil
@@ -583,12 +662,9 @@ struct ContentView: View {
     /// The scan guessed the wrong player at the bottom: rotate the position 180°
     /// while the pieces stay where they are on screen.
     private func fixUpsideDown() {
-        guard let b = board else { return }
+        guard board != nil else { return }
         clearMoves()
-        board = b.rotated
-        scannedBoard = scannedBoard?.rotated
-        scanFeatures = Dictionary(uniqueKeysWithValues: scanFeatures.map { (63 - $0.key, $0.value) })
-        whiteAtBottom.toggle()
+        rotatePosition()
         let bottomIsWhite = whiteAtBottom
         if whiteToMove != bottomIsWhite { whiteToMove = bottomIsWhite } else { runEngine() }
         showToast("Flipped — you're now playing \(bottomIsWhite ? "White" : "Black")")
@@ -656,7 +732,7 @@ struct ContentView: View {
             scannedBoard = r.board
             scanFeatures = r.features
             setBoard(r.board, whiteAtBottom: r.whiteAtBottom)
-            if r.board.problem(whiteToMove: whiteToMove) != nil { editing = true }
+            pickingKing = true
         case .failure(let e):
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorText = e.localizedDescription
