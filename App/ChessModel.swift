@@ -68,6 +68,9 @@ struct Board: Equatable {
         return b
     }
 
+    /// Same position turned 180° (used when the scan guessed the wrong side at the bottom).
+    var rotated: Board { Board(squares: squares.reversed()) }
+
     // MARK: FEN
 
     func fen(whiteToMove: Bool) -> String {

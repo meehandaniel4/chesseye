@@ -26,6 +26,14 @@ struct ContentView: View {
     @State private var errorText: String?
     @State private var editing = false
     @State private var brush: Piece? = Piece(type: "Q", color: .white)
+    @State private var scannedBoard: Board?
+    @State private var scanFeatures: [Int: Recognizer.Features] = [:]
+    @State private var learnedCount = LearnedPieces.count
+    @State private var screenshot: UIImage?
+    @State private var showScreenshot = false
+    @State private var toast: String?
+    @AppStorage("thinkTime") private var thinkTime: Double = 3
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         ZStack {
@@ -52,6 +60,30 @@ struct ContentView: View {
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         }
+        .overlay(alignment: .bottom) {
+            if let toast {
+                Text(toast)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Theme.card, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.cardStroke))
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .sheet(isPresented: $showScreenshot) {
+            ZStack(alignment: .topTrailing) {
+                Theme.bg.ignoresSafeArea()
+                if let screenshot {
+                    Image(uiImage: screenshot).resizable().scaledToFit().padding()
+                }
+                Button { showScreenshot = false } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white.opacity(0.7))
+                }
+                .padding()
+            }
+            .presentationDragIndicator(.visible)
+        }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             Task { await load(item) }
@@ -61,23 +93,76 @@ struct ContentView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 12) {
+            if board != nil {
+                circleButton("chevron.left") { goHome() }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text("ChessEye").font(.system(size: 30, weight: .bold, design: .rounded))
                 Text("Screenshot in, best move out").font(.subheadline).foregroundStyle(Theme.muted)
             }
             Spacer()
             if board != nil {
-                PhotosPicker(selection: $pickerItem, matching: .screenshots) {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                        .background(Theme.card, in: Circle())
-                        .foregroundStyle(Theme.accent)
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    circleIcon("photo.badge.plus", tint: Theme.accent)
                 }
+                moreMenu
             }
         }
         .padding(.top, 8)
+    }
+
+    private func circleIcon(_ icon: String, tint: Color = .white) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 17, weight: .semibold))
+            .frame(width: 42, height: 42)
+            .background(Theme.card, in: Circle())
+            .foregroundStyle(tint)
+    }
+
+    private func circleButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { circleIcon(icon) }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            if screenshot != nil {
+                Button { showScreenshot = true } label: { Label("Compare with Screenshot", systemImage: "photo") }
+            }
+            Button { copyFEN() } label: { Label("Copy FEN", systemImage: "doc.on.doc") }
+            Button { openInLichess() } label: { Label("Open in Lichess", systemImage: "safari") }
+            Divider()
+            if screenshot != nil {
+                Button { fixUpsideDown() } label: {
+                    Label("Wrong Side at Bottom? Fix", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            Button { scanFeatures = [:]; replaceBoard(Board.startingPosition, bottom: true) } label: {
+                Label("Starting Position", systemImage: "square.grid.3x3.fill")
+            }
+            Button(role: .destructive) { scanFeatures = [:]; board = Board(); editing = true; engine.stop() } label: {
+                Label("Clear Board", systemImage: "trash")
+            }
+            Divider()
+            if learnedCount > 0 {
+                Button(role: .destructive) {
+                    LearnedPieces.reset(); learnedCount = 0; showToast("Learned pieces cleared")
+                } label: {
+                    Label("Forget Learned Pieces (\(learnedCount))", systemImage: "brain")
+                }
+            }
+            Picker(selection: $thinkTime) {
+                Text("Fast · 1s").tag(1.0)
+                Text("Normal · 3s").tag(3.0)
+                Text("Deep · 8s").tag(8.0)
+            } label: {
+                Label("Think Time", systemImage: "timer")
+            }
+            .pickerStyle(.menu)
+        } label: {
+            circleIcon("ellipsis")
+        }
+        .onChange(of: thinkTime) { _, _ in runEngine() }
     }
 
     // MARK: Empty state
@@ -94,7 +179,7 @@ struct ContentView: View {
 
             VStack(spacing: 8) {
                 Text("Find the best move").font(.title2.bold())
-                Text("Pick a screenshot from chess.com, lichess or any chess app. Stockfish runs right on your phone — no internet needed.")
+                Text("Pick a screenshot from chess.com, lichess or any chess app — every chess.com piece set is built in, and it learns custom styles when you fix a piece. Stockfish runs on your phone, no internet needed.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
                     .multilineTextAlignment(.center)
@@ -112,6 +197,9 @@ struct ContentView: View {
             HStack(spacing: 12) {
                 secondaryButton("Paste", icon: "doc.on.clipboard") { pasteImage() }
                 secondaryButton("Set Up Board", icon: "square.grid.3x3") {
+                    screenshot = nil
+                    scanFeatures = [:]
+                    scannedBoard = Board.startingPosition
                     setBoard(Board.startingPosition, whiteAtBottom: true)
                 }
             }
@@ -178,9 +266,14 @@ struct ContentView: View {
             iconButton("arrow.up.arrow.down") {
                 whiteAtBottom.toggle()
             }
+            iconButton("arrow.counterclockwise") {
+                if let scannedBoard { board = scannedBoard; editing = false; runEngine() }
+            }
+            .disabled(scannedBoard == nil || board == scannedBoard)
+            .opacity(scannedBoard == nil || board == scannedBoard ? 0.4 : 1)
             iconButton(editing ? "checkmark" : "pencil", highlighted: editing) {
                 editing.toggle()
-                if !editing { runEngine() } else { engine.stop() }
+                if !editing { learnCorrections(); runEngine() } else { engine.stop() }
             }
         }
     }
@@ -267,7 +360,7 @@ struct ContentView: View {
                 if line.multipv == 1 && engine.lines.count > 1 { Divider().overlay(Theme.cardStroke) }
             }
             Button {
-                runEngine(seconds: 10)
+                runEngine(seconds: max(thinkTime * 4, 12))
             } label: {
                 Label("Think longer", systemImage: "brain.head.profile")
                     .font(.footnote.weight(.semibold))
@@ -288,6 +381,71 @@ struct ContentView: View {
         board = b
     }
 
+    private func goHome() {
+        engine.stop()
+        scanFeatures = [:]
+        withAnimation(.easeInOut(duration: 0.25)) {
+            board = nil
+            scannedBoard = nil
+            screenshot = nil
+            editing = false
+            errorText = nil
+        }
+    }
+
+    /// Replace the position but keep the scan around for Reset.
+    private func replaceBoard(_ b: Board, bottom: Bool) {
+        board = b
+        whiteAtBottom = bottom
+        editing = false
+        if whiteToMove != bottom { whiteToMove = bottom } else { runEngine() }
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation { toast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            withAnimation { toast = nil }
+        }
+    }
+
+    /// After the user fixes a scanned board, remember what every piece on it looks like.
+    private func learnCorrections() {
+        guard let board, let scannedBoard, board != scannedBoard, !scanFeatures.isEmpty else { return }
+        let fixed = scanFeatures.keys.filter { board[$0] != scannedBoard[$0] }.count
+        let items = scanFeatures.compactMap { sq, f in board[sq].map { ($0.type, f) } }
+        guard fixed > 0, !items.isEmpty else { return }
+        LearnedPieces.add(items)
+        learnedCount = LearnedPieces.count
+        scanFeatures = [:]
+        showToast("Learned this piece style — next scan will be sharper")
+    }
+
+    /// The scan guessed the wrong player at the bottom: rotate the position 180°
+    /// while the pieces stay where they are on screen.
+    private func fixUpsideDown() {
+        guard let b = board else { return }
+        board = b.rotated
+        scannedBoard = scannedBoard?.rotated
+        scanFeatures = Dictionary(uniqueKeysWithValues: scanFeatures.map { (63 - $0.key, $0.value) })
+        whiteAtBottom.toggle()
+        let bottomIsWhite = whiteAtBottom
+        if whiteToMove != bottomIsWhite { whiteToMove = bottomIsWhite } else { runEngine() }
+        showToast("Flipped — you're now playing \(bottomIsWhite ? "White" : "Black")")
+    }
+
+    private func copyFEN() {
+        guard let board else { return }
+        UIPasteboard.general.string = board.fen(whiteToMove: whiteToMove)
+        showToast("FEN copied")
+    }
+
+    private func openInLichess() {
+        guard let board else { return }
+        let fen = board.fen(whiteToMove: whiteToMove).replacingOccurrences(of: " ", with: "_")
+        if let url = URL(string: "https://lichess.org/analysis/standard/\(fen)") { openURL(url) }
+    }
+
     private func setBoard(_ b: Board, whiteAtBottom bottom: Bool) {
         board = b
         whiteAtBottom = bottom
@@ -297,13 +455,13 @@ struct ContentView: View {
         runEngine()
     }
 
-    private func runEngine(seconds: Double = 3) {
+    private func runEngine(seconds: Double? = nil) {
         guard let board, !editing else { return }
         guard board.problem(whiteToMove: whiteToMove) == nil else {
             engine.stop()
             return
         }
-        engine.analyze(fen: board.fen(whiteToMove: whiteToMove), whiteToMove: whiteToMove, seconds: seconds)
+        engine.analyze(fen: board.fen(whiteToMove: whiteToMove), whiteToMove: whiteToMove, seconds: seconds ?? thinkTime)
     }
 
     private func pasteImage() {
@@ -332,11 +490,16 @@ struct ContentView: View {
         isScanning = false
         switch result {
         case .success(let r):
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            screenshot = img
+            scannedBoard = r.board
+            scanFeatures = r.features
             setBoard(r.board, whiteAtBottom: r.whiteAtBottom)
             if r.board.problem(whiteToMove: whiteToMove) != nil { editing = true }
         case .failure(let e):
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorText = e.localizedDescription
-            if board != nil { board = nil }
+            if board != nil { goHome(); errorText = e.localizedDescription }
         }
     }
 }

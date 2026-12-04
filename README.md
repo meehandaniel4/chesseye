@@ -2,10 +2,12 @@
 
 Pick a chess screenshot → ChessEye finds the board, reads the pieces and shows Stockfish's best moves with an arrow. Everything runs on-device.
 
-- **Board reading:** on-device checkerboard detection + piece silhouette matching (templates from 21 lichess piece sets). Wrong piece? Tap ✏️ and fix it.
+- **Board reading:** on-device. Finds the checkerboard, then identifies each piece by **outline shape + inner details + brightness** against ~10,500 reference pieces (38 chess.com sets incl. 3D/pixel styles, 34 lichess sets, 6 board themes). One king per side / no back-rank pawns rules clean up guesses.
+- **Learns custom styles:** fix a wrong piece with ✏️ and the app remembers that style (great for chess.com bot sets). Clear it from the ⋯ menu.
+- **Controls:** home, reset to scan, flip, edit, copy FEN, open in Lichess, compare with screenshot, think time.
 - **Engine:** Stockfish 17.1 (NNUE) compiled into the app, top 3 lines, eval bar.
 - **Install:** grab `ChessEye.ipa` from Releases and sideload it (Sideloadly / AltStore / SideStore).
 
 Every push to `main` builds a new unsigned IPA on GitHub Actions and publishes it as a release.
 
-Credits: [Stockfish](https://github.com/official-stockfish/Stockfish) (GPLv3), piece art from [lichess](https://github.com/lichess-org/lila) (cburnett, GPLv2+). This app is GPLv3.
+Credits: [Stockfish](https://github.com/official-stockfish/Stockfish) (GPLv3), piece art from [lichess](https://github.com/lichess-org/lila) (cburnett, GPLv2+). Only numeric shape fingerprints of chess.com piece sets are included, no artwork. This app is GPLv3.

@@ -24,6 +24,8 @@ targets:
         compilerFlags: ["-Dmain=sf_main"]
       - path: Nets
         buildPhase: resources
+      - path: Resources
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.danny.chesseye

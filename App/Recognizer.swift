@@ -2,13 +2,17 @@ import UIKit
 
 /// Finds a chessboard in a screenshot and reads the pieces on it — fully on-device.
 /// 1. Board: search for the square whose 8x8 corner samples look most like a checkerboard.
-/// 2. Pieces: per square, separate the piece from the square colour, then match its
-///    silhouette against templates made from 21 different piece sets.
+/// 2. Pieces: per square, separate the piece from the square colour and describe it by
+///    outline shape, inner lines and brightness; a k-NN vote over ~5000 reference pieces
+///    picks the type, the board's light/dark groups pick the colour, then chess rules
+///    (one king each, no pawns on the back rank) clean up the guesses.
 enum Recognizer {
 
     struct ScanResult {
         var board: Board
         var whiteAtBottom: Bool
+        /// Features of each occupied square (by board index) so corrections can be learned.
+        var features: [Int: Features]
     }
 
     enum ScanError: LocalizedError {
@@ -27,35 +31,71 @@ enum Recognizer {
         guard let img = Img(cg, width: 800) else { throw ScanError.badImage }
 
         let x0 = rect.x * 800, y0 = rect.y * 800, q = rect.size * 800 / 8
-        var grid: [[Piece?]] = Array(repeating: Array(repeating: nil, count: 8), count: 8)
+
+        // 1. Shape + colour features for every occupied square.
+        struct Cell { var r: Int; var c: Int; var f: Features; var types: [Character: Float] }
+        var cells: [Cell] = []
+        let learned = LearnedPieces.all
         for r in 0..<8 {
             for c in 0..<8 {
-                grid[r][c] = readSquare(img, x0: x0 + Float(c) * q, y0: y0 + Float(r) * q, q: q)
+                if let f = features(img, x0: x0 + Float(c) * q, y0: y0 + Float(r) * q, q: q) {
+                    cells.append(Cell(r: r, c: c, f: f, types: typeScores(f, learned: learned)))
+                }
             }
         }
 
-        // Which side is at the bottom? Prefer the white king's half, else count pieces.
-        var whiteAtBottom = true
-        var wKingRow: Int? = nil
-        var bottomWhite = 0, topWhite = 0
-        for r in 0..<8 {
-            for c in 0..<8 {
-                guard let p = grid[r][c], p.color == .white else { continue }
-                if p.type == "K" { wKingRow = r }
-                if r >= 4 { bottomWhite += 1 } else { topWhite += 1 }
+        // 2. White vs black: split this board's pieces into a light and a dark group.
+        let colors = splitColors(cells.map { $0.f.lum })
+        var labels: [(r: Int, c: Int, color: PieceColor, type: Character, scores: [Character: Float], f: Features)] =
+            zip(cells, colors).map { cell, color in
+                (cell.r, cell.c, color, best(cell.types, among: Piece.allTypes), cell.types, cell.f)
+            }
+
+        // 3. Sanity: exactly one king per side (the most king-like piece).
+        for color in [PieceColor.white, .black] {
+            let mine = labels.indices.filter { labels[$0].color == color }
+            guard let king = mine.max(by: { (labels[$0].scores["K"] ?? 0) < (labels[$1].scores["K"] ?? 0) }) else { continue }
+            for i in mine {
+                if i == king { labels[i].type = "K" }
+                else if labels[i].type == "K" { labels[i].type = best(labels[i].scores, among: ["Q", "R", "B", "N", "P"]) }
             }
         }
-        if let kr = wKingRow { whiteAtBottom = kr >= 4 } else { whiteAtBottom = bottomWhite >= topWhite }
+
+        // 4. Orientation: the white king's half is usually the player's side.
+        var whiteAtBottom = true
+        if let wk = labels.first(where: { $0.color == .white && $0.type == "K" }) {
+            whiteAtBottom = wk.r >= 4
+        }
 
         var board = Board()
-        for r in 0..<8 {
-            for c in 0..<8 {
-                let rank = whiteAtBottom ? 7 - r : r
-                let file = whiteAtBottom ? c : 7 - c
-                board[rank * 8 + file] = grid[r][c]
-            }
+        var feats: [Int: Features] = [:]
+        for l in labels {
+            var type = l.type
+            // 5. Pawns can't stand on the first or last rank.
+            if type == "P" && (l.r == 0 || l.r == 7) { type = best(l.scores, among: ["Q", "R", "B", "N"]) }
+            let rank = whiteAtBottom ? 7 - l.r : l.r
+            let file = whiteAtBottom ? l.c : 7 - l.c
+            board[rank * 8 + file] = Piece(type: type, color: l.color)
+            feats[rank * 8 + file] = l.f
         }
-        return ScanResult(board: board, whiteAtBottom: whiteAtBottom)
+        return ScanResult(board: board, whiteAtBottom: whiteAtBottom, features: feats)
+    }
+
+    private static func best(_ scores: [Character: Float], among types: [Character]) -> Character {
+        types.max(by: { (scores[$0] ?? 0) < (scores[$1] ?? 0) }) ?? types[0]
+    }
+
+    /// 2-means on mean piece brightness → white / black for each piece.
+    private static func splitColors(_ lums: [Float]) -> [PieceColor] {
+        guard var lo = lums.min(), var hi = lums.max() else { return [] }
+        if hi - lo < 40 { return lums.map { $0 > 120 ? .white : .black } }
+        for _ in 0..<10 {
+            let a = lums.filter { abs($0 - lo) <= abs($0 - hi) }
+            let b = lums.filter { abs($0 - lo) > abs($0 - hi) }
+            if !a.isEmpty { lo = a.reduce(0, +) / Float(a.count) }
+            if !b.isEmpty { hi = b.reduce(0, +) / Float(b.count) }
+        }
+        return lums.map { abs($0 - lo) <= abs($0 - hi) ? .black : .white }
     }
 
     // MARK: - Pixel access
@@ -182,18 +222,32 @@ enum Recognizer {
         return (x / 600, y / 600, Float(size) / 600)
     }
 
-    // MARK: - Piece reading
+    // MARK: - Piece reading (shape + colour)
 
     private static let S = 64
+    private static let G = 16   // silhouette grid
+    private static let E = 12   // inner-detail (edge) grid
 
-    private static func readSquare(_ img: Img, x0: Float, y0: Float, q: Float) -> Piece? {
+    struct Features: Codable {
+        var h: Float          // piece height / square
+        var w: Float          // piece width / square
+        var bright: Float     // share of bright pixels inside the piece
+        var lum: Float        // mean brightness inside the piece (0-255)
+        var sil: [Float]      // outline shape, G*G
+        var edg: [Float]      // inner lines (bishop slit, crown points, king cross…), E*E
+    }
+
+    private static func features(_ img: Img, x0: Float, y0: Float, q: Float) -> Features? {
         let S = Self.S
+        // Sample the square at 64x64 with 2x2 supersampling.
         var sq = [SIMD3<Float>](repeating: .zero, count: S * S)
         for j in 0..<S {
             for i in 0..<S {
-                let x = x0 + (Float(i) + 0.5) * q / Float(S)
-                let y = y0 + (Float(j) + 0.5) * q / Float(S)
-                sq[j * S + i] = img.px(Int(x), Int(y))
+                var acc = SIMD3<Float>(repeating: 0)
+                for (dx, dy) in [(Float(0.25), Float(0.25)), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    acc += img.px(Int(x0 + (Float(i) + dx) * q / Float(S)), Int(y0 + (Float(j) + dy) * q / Float(S)))
+                }
+                sq[j * S + i] = acc / 4
             }
         }
         // Square colour from the four corners (also works on highlighted squares).
@@ -211,23 +265,63 @@ enum Recognizer {
         var mask = [Bool](repeating: false, count: S * S)
         var count = 0
         for j in 2..<(S - 2) {
-            for i in 2..<(S - 2) where dist(sq[j * S + i], bg) > 45 {
+            for i in 2..<(S - 2) where dist(sq[j * S + i], bg) > 40 {
                 mask[j * S + i] = true
                 count += 1
             }
         }
         if Float(count) / Float(S * S) < 0.06 { return nil }
-
         let filled = fillHoles(mask, S)
+
+        var minX = S, maxX = -1, minY = S, maxY = -1
         var inside = 0, bright = 0
-        for k in 0..<(S * S) where filled[k] {
-            inside += 1
+        var lumSum: Float = 0
+        var lum = [Float](repeating: 0, count: S * S)
+        for k in 0..<(S * S) {
             let p = sq[k]
-            if 0.299 * p.x + 0.587 * p.y + 0.114 * p.z > 150 { bright += 1 }
+            lum[k] = 0.299 * p.x + 0.587 * p.y + 0.114 * p.z
+            guard filled[k] else { continue }
+            let x = k % S, y = k / S
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            inside += 1
+            lumSum += lum[k]
+            if lum[k] > 150 { bright += 1 }
         }
-        let color: PieceColor = Float(bright) / Float(max(inside, 1)) > 0.4 ? .white : .black
-        guard let d = descriptor(filled, S) else { return nil }
-        return Piece(type: classify(d), color: color)
+        guard inside > 0 else { return nil }
+
+        var grad = [Float](repeating: 0, count: S * S)
+        for y in 1..<(S - 1) {
+            for x in 1..<(S - 1) where filled[y * S + x] {
+                let gx = lum[y * S + x + 1] - lum[y * S + x - 1]
+                let gy = lum[(y + 1) * S + x] - lum[(y - 1) * S + x]
+                grad[y * S + x] = abs(gx) + abs(gy)
+            }
+        }
+        let silSrc = filled.map { $0 ? Float(1) : 0 }
+        let sil = grid(silSrc, S, minY, maxY + 1, minX, maxX + 1, G)
+        var edg = grid(grad, S, minY, maxY + 1, minX, maxX + 1, E)
+        if let mx = edg.max(), mx > 0 { edg = edg.map { $0 / mx } }
+
+        return Features(h: Float(maxY - minY + 1) / Float(S), w: Float(maxX - minX + 1) / Float(S),
+                        bright: Float(bright) / Float(inside), lum: lumSum / Float(inside),
+                        sil: sil, edg: edg)
+    }
+
+    private static func grid(_ a: [Float], _ n: Int, _ y0: Int, _ y1: Int, _ x0: Int, _ x1: Int, _ g: Int) -> [Float] {
+        let ch = y1 - y0, cw = x1 - x0
+        var out = [Float](repeating: 0, count: g * g)
+        for gy in 0..<g {
+            let a0 = gy * ch / g, a1 = max(a0 + 1, (gy + 1) * ch / g)
+            for gx in 0..<g {
+                let b0 = gx * cw / g, b1 = max(b0 + 1, (gx + 1) * cw / g)
+                var sum: Float = 0
+                for y in a0..<a1 {
+                    for x in b0..<b1 { sum += a[(y0 + y) * n + x0 + x] }
+                }
+                out[gy * g + gx] = sum / Float((a1 - a0) * (b1 - b0))
+            }
+        }
+        return out
     }
 
     private static func fillHoles(_ m: [Bool], _ n: Int) -> [Bool] {
@@ -249,68 +343,101 @@ enum Recognizer {
         return outside.map { !$0 }
     }
 
-    struct Descriptor {
-        var h: Float
-        var w: Float
-        var grid: [Float]
-    }
+    /// ~5000 reference pieces: 34 piece sets x 6 board themes x light/dark squares,
+    /// run through the same feature extractor (generated by tools/feat.py).
+    private static let templates: [(type: Character, f: Features)] = {
+        guard let url = Bundle.main.url(forResource: "PieceTemplates", withExtension: "bin"),
+              let data = try? Data(contentsOf: url), data.count > 8 else { return [] }
+        let bytes = [UInt8](data)
+        let codes: [Character] = ["P", "N", "B", "R", "Q", "K"]
+        let n = Int(bytes[4]) | Int(bytes[5]) << 8 | Int(bytes[6]) << 16 | Int(bytes[7]) << 24
+        let rec = 4 + G * G + E * E
+        var out: [(type: Character, f: Features)] = []
+        out.reserveCapacity(n)
+        var o = 8
+        for _ in 0..<n where o + rec <= bytes.count {
+            let type = codes[Int(bytes[o]) % 6]
+            let f = Features(h: Float(bytes[o + 1]) / 255, w: Float(bytes[o + 2]) / 255,
+                             bright: Float(bytes[o + 3]) / 255, lum: 0,
+                             sil: bytes[(o + 4)..<(o + 4 + G * G)].map { Float($0) / 255 },
+                             edg: bytes[(o + 4 + G * G)..<(o + rec)].map { Float($0) / 255 })
+            out.append((type: type, f: f))
+            o += rec
+        }
+        return out
+    }()
 
-    private static let G = 16
-
-    private static func descriptor(_ m: [Bool], _ n: Int) -> Descriptor? {
-        var minX = n, maxX = -1, minY = n, maxY = -1
-        for y in 0..<n {
-            for x in 0..<n where m[y * n + x] {
-                minX = min(minX, x); maxX = max(maxX, x)
-                minY = min(minY, y); maxY = max(maxY, y)
+    /// k-nearest-neighbour vote over templates → probability for each piece type.
+    private static func typeScores(_ d: Features, learned: [(type: Character, f: Features)]) -> [Character: Float] {
+        var top: [(Float, Character)] = []
+        for t in learned + templates {
+            var es: Float = 0
+            for k in 0..<d.sil.count { let x = d.sil[k] - t.f.sil[k]; es += x * x }
+            var ee: Float = 0
+            for k in 0..<d.edg.count { let x = d.edg[k] - t.f.edg[k]; ee += x * x }
+            let dh = d.h - t.f.h, dw = d.w - t.f.w, db = d.bright - t.f.bright
+            let dist = es / Float(d.sil.count) + 2 * ee / Float(d.edg.count)
+                + 2 * (dh * dh + dw * dw) + db * db
+            if top.count < 7 {
+                top.append((dist, t.type))
+                top.sort { $0.0 < $1.0 }
+            } else if dist < top[6].0 {
+                top[6] = (dist, t.type)
+                top.sort { $0.0 < $1.0 }
             }
         }
-        guard maxX >= 0 else { return nil }
-        let ch = maxY - minY + 1, cw = maxX - minX + 1
-        var grid = [Float](repeating: 0, count: G * G)
-        for gy in 0..<G {
-            let a0 = gy * ch / G, a1 = max(a0 + 1, (gy + 1) * ch / G)
-            for gx in 0..<G {
-                let b0 = gx * cw / G, b1 = max(b0 + 1, (gx + 1) * cw / G)
-                var on = 0
-                for y in a0..<a1 {
-                    for x in b0..<b1 where m[(minY + y) * n + minX + x] { on += 1 }
-                }
-                grid[gy * G + gx] = Float(on) / Float((a1 - a0) * (b1 - b0))
-            }
-        }
-        return Descriptor(h: Float(ch) / Float(n), w: Float(cw) / Float(n), grid: grid)
-    }
-
-    private static let templates: [(Character, Descriptor)] = PieceTemplates.raw.map { t in
-        var grid: [Float] = []
-        grid.reserveCapacity(256)
-        let bytes = Array(t.3.utf8)
-        var i = 0
-        while i + 1 < bytes.count {
-            let hex = String(decoding: bytes[i...(i + 1)], as: UTF8.self)
-            grid.append(Float(UInt8(hex, radix: 16) ?? 0) / 255)
-            i += 2
-        }
-        return (t.0, Descriptor(h: t.1, w: t.2, grid: grid))
-    }
-
-    private static func classify(_ d: Descriptor) -> Character {
-        var scored: [(Float, Character)] = templates.map { t in
-            var e: Float = 0
-            for k in 0..<d.grid.count {
-                let diff = d.grid[k] - t.1.grid[k]
-                e += diff * diff
-            }
-            e /= Float(d.grid.count)
-            let dh = d.h - t.1.h, dw = d.w - t.1.w
-            return (e + 2 * (dh * dh + dw * dw), t.0)
-        }
-        scored.sort { $0.0 < $1.0 }
         var votes: [Character: Float] = [:]
-        for (dist, type) in scored.prefix(5) {
-            votes[type, default: 0] += 1 / (dist + 0.001)
-        }
-        return votes.max(by: { $0.value < $1.value })?.key ?? "P"
+        for (dist, type) in top { votes[type, default: 0] += 1 / (dist + 0.001) }
+        let total = votes.values.reduce(0, +)
+        return total > 0 ? votes.mapValues { $0 / total } : ["P": 1]
+    }
+}
+
+/// Pieces the user has corrected. Their features become extra templates, so custom
+/// styles (chess.com bots, themed sets…) are recognised after one fix.
+enum LearnedPieces {
+    private struct Entry: Codable {
+        var type: String
+        var f: Recognizer.Features
+    }
+
+    private static let lock = NSLock()
+    private static var cache: [Entry]?
+    private static let limit = 1000
+    private static var url: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("learned-pieces.json")
+    }
+
+    private static func load() -> [Entry] {
+        if let cache { return cache }
+        let entries = (try? JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))) ?? []
+        cache = entries
+        return entries
+    }
+
+    static var all: [(type: Character, f: Recognizer.Features)] {
+        lock.lock(); defer { lock.unlock() }
+        return load().compactMap { e in e.type.first.map { (type: $0, f: e.f) } }
+    }
+
+    static var count: Int {
+        lock.lock(); defer { lock.unlock() }
+        return load().count
+    }
+
+    static func add(_ items: [(Character, Recognizer.Features)]) {
+        lock.lock(); defer { lock.unlock() }
+        var entries = load()
+        entries += items.map { Entry(type: String($0.0), f: $0.1) }
+        if entries.count > limit { entries.removeFirst(entries.count - limit) }
+        cache = entries
+        try? JSONEncoder().encode(entries).write(to: url, options: .atomic)
+    }
+
+    static func reset() {
+        lock.lock(); defer { lock.unlock() }
+        cache = []
+        try? FileManager.default.removeItem(at: url)
     }
 }
