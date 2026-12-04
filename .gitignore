@@ -1,0 +1,6 @@
+stockfish/
+Nets/
+build/
+*.xcodeproj
+Payload/
+*.ipa
