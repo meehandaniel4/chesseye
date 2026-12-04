@@ -18,6 +18,24 @@ def fill_holes(m):
         if x<n-1: st.append((y,x+1))
     return ~out
 
+def main_blobs(m):
+    """keep the biggest connected blob + any blob >= 20% of it (drops coordinate labels, dots)"""
+    n=m.shape[0]; lab=np.zeros(m.shape,np.int32); sizes=[0]; cur=0
+    for y in range(n):
+        for x in range(n):
+            if m[y,x] and not lab[y,x]:
+                cur+=1; st=[(y,x)]; lab[y,x]=cur; c=0
+                while st:
+                    a,b=st.pop(); c+=1
+                    for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
+                        yy,xx=a+dy,b+dx
+                        if 0<=yy<n and 0<=xx<n and m[yy,xx] and not lab[yy,xx]:
+                            lab[yy,xx]=cur; st.append((yy,xx))
+                sizes.append(c)
+    if cur<=1: return m
+    big=max(sizes); keep=[i for i,c in enumerate(sizes) if i and c>=0.2*big]
+    return np.isin(lab,keep)
+
 def grid(arr, y0,y1,x0,x1, g):
     ch, cw = y1-y0, x1-x0
     out=np.zeros(g*g,np.float32)
@@ -37,6 +55,7 @@ def features(sq):
     mask=diff>40
     mask[:2]=mask[-2:]=False; mask[:,:2]=mask[:,-2:]=False
     if mask.mean()<0.06: return None
+    mask=main_blobs(mask)
     f=fill_holes(mask)
     ys,xs=np.nonzero(f)
     y0,y1,x0,x1=ys.min(),ys.max()+1,xs.min(),xs.max()+1

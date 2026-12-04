@@ -271,7 +271,7 @@ enum Recognizer {
             }
         }
         if Float(count) / Float(S * S) < 0.06 { return nil }
-        let filled = fillHoles(mask, S)
+        let filled = fillHoles(mainBlobs(mask, S), S)
 
         var minX = S, maxX = -1, minY = S, maxY = -1
         var inside = 0, bright = 0
@@ -322,6 +322,37 @@ enum Recognizer {
             }
         }
         return out
+    }
+
+    /// Keeps the biggest connected blob plus any blob at least 20% of its size, so
+    /// coordinate labels in square corners and move dots don't count as piece shape.
+    private static func mainBlobs(_ m: [Bool], _ n: Int) -> [Bool] {
+        var label = [Int](repeating: 0, count: n * n)
+        var sizes: [Int] = [0]
+        var stack: [Int] = []
+        for start in 0..<(n * n) where m[start] && label[start] == 0 {
+            let id = sizes.count
+            var size = 0
+            label[start] = id
+            stack.append(start)
+            while let i = stack.popLast() {
+                size += 1
+                let x = i % n, y = i / n
+                var next: [Int] = []
+                if y > 0 { next.append(i - n) }
+                if y < n - 1 { next.append(i + n) }
+                if x > 0 { next.append(i - 1) }
+                if x < n - 1 { next.append(i + 1) }
+                for j in next where m[j] && label[j] == 0 {
+                    label[j] = id
+                    stack.append(j)
+                }
+            }
+            sizes.append(size)
+        }
+        guard sizes.count > 2, let biggest = sizes.max() else { return m }
+        let keep = Set(sizes.indices.filter { $0 > 0 && Float(sizes[$0]) >= 0.2 * Float(biggest) })
+        return label.map { keep.contains($0) }
     }
 
     private static func fillHoles(_ m: [Bool], _ n: Int) -> [Bool] {
