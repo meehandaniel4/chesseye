@@ -15,7 +15,7 @@ struct FindBestMoveIntent: AppIntent {
         "Opens ChessEye with an image (e.g. from Take Screenshot), reads the board and shows Stockfish's best moves.")
     static var openAppWhenRun: Bool = true
 
-    @Parameter(title: "Screenshot", supportedContentTypes: [.image])
+    @Parameter(title: "Screenshot", supportedTypeIdentifiers: ["public.image"])
     var screenshot: IntentFile
 
     static var parameterSummary: some ParameterSummary {

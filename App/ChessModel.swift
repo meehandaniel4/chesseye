@@ -68,6 +68,16 @@ struct Board: Equatable {
         return b
     }
 
+    /// True when this is (almost) the starting position, either way up — a new game.
+    var looksLikeNewGame: Bool {
+        let start = Board.startingPosition
+        let pieces = squares.compactMap { $0 }.count
+        guard pieces >= 28 && pieces <= 32 else { return false }
+        let same = (0..<64).filter { start[$0] != nil && squares[$0] == start[$0] }.count
+        let flipped = (0..<64).filter { start[$0] != nil && squares[63 - $0] == start[$0] }.count
+        return max(same, flipped) >= 28
+    }
+
     /// Same position turned 180° (used when the scan guessed the wrong side at the bottom).
     var rotated: Board { Board(squares: squares.reversed()) }
 

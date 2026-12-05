@@ -55,6 +55,9 @@ struct ContentView: View {
     @State private var lastMove: UCIMove?
     @State private var promotion: PromotionRequest?
     @State private var pickingKing = false
+    /// Your side for the current game: "w", "b" or "" (unknown). Kept until a fresh
+    /// starting position is scanned, so every scan mid-game is oriented the same way.
+    @AppStorage("mySide") private var mySide: String = ""
     @State private var screenshot: UIImage?
     @State private var showScreenshot = false
     @State private var toast: String?
@@ -171,7 +174,7 @@ struct ContentView: View {
                     Label("Wrong Side at Bottom? Fix", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
-            Button { scanFeatures = [:]; replaceBoard(Board.startingPosition, bottom: true) } label: {
+            Button { scanFeatures = [:]; mySide = "w"; replaceBoard(Board.startingPosition, bottom: true) } label: {
                 Label("Starting Position", systemImage: "square.grid.3x3.fill")
             }
             Button(role: .destructive) { scanFeatures = [:]; clearMoves(); board = Board(); editing = true; engine.stop() } label: {
@@ -422,8 +425,9 @@ struct ContentView: View {
             whiteAtBottom = mine == .white
         }
         pickingKing = false
+        mySide = mine == .white ? "w" : "b"
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        showToast("You're playing \(mine == .white ? "White" : "Black")")
+        showToast("You're playing \(mine == .white ? "White" : "Black") — remembered for this game")
         if whiteToMove != (mine == .white) { whiteToMove = mine == .white } else { runEngine() }
     }
 
@@ -441,7 +445,8 @@ struct ContentView: View {
                 .disabled(history.isEmpty)
                 .opacity(history.isEmpty ? 0.4 : 1)
             if history.isEmpty {
-                Text("Tap a piece to play your move or theirs")
+                Text(mySide.isEmpty ? "Tap a piece to play your move or theirs"
+                     : "Playing \(mySide == "w" ? "White" : "Black") · 👑 to change")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
                 Spacer()
@@ -732,6 +737,7 @@ struct ContentView: View {
         clearMoves()
         rotatePosition()
         let bottomIsWhite = whiteAtBottom
+        mySide = bottomIsWhite ? "w" : "b"
         if whiteToMove != bottomIsWhite { whiteToMove = bottomIsWhite } else { runEngine() }
         showToast("Flipped — you're now playing \(bottomIsWhite ? "White" : "Black")")
     }
@@ -792,13 +798,23 @@ struct ContentView: View {
         }.value
         isScanning = false
         switch result {
-        case .success(let r):
+        case .success(var r):
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if r.board.looksLikeNewGame || mySide.isEmpty {
+                // First position of a game: the king at the bottom is yours.
+                mySide = r.whiteAtBottom ? "w" : "b"
+            } else if r.whiteAtBottom != (mySide == "w") {
+                // Mid-game: keep your side at the bottom, as on the first scan.
+                r.board = r.board.rotated
+                r.features = Dictionary(uniqueKeysWithValues: r.features.map { (63 - $0.key, $0.value) })
+                r.whiteAtBottom.toggle()
+            }
             screenshot = img
             scannedBoard = r.board
             scanFeatures = r.features
             setBoard(r.board, whiteAtBottom: r.whiteAtBottom)
-            pickingKing = true
+            if whiteToMove != (mySide == "w") { whiteToMove = mySide == "w" }
+            pickingKing = false
         case .failure(let e):
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorText = e.localizedDescription
