@@ -33,6 +33,8 @@ struct PromotionRequest: Identifiable {
 
 struct ContentView: View {
     @StateObject private var engine = StockfishEngine.shared
+    @StateObject private var incoming = IncomingImage.shared
+    @State private var showShortcutHelp = false
 
     @State private var board: Board?
     @State private var whiteAtBottom = true
@@ -108,6 +110,14 @@ struct ContentView: View {
             }
             .presentationDragIndicator(.visible)
         }
+        .onReceive(incoming.$image) { img in
+            guard let img else { return }
+            incoming.image = nil
+            showScreenshot = false
+            showShortcutHelp = false
+            Task { await scan(img) }
+        }
+        .sheet(isPresented: $showShortcutHelp) { shortcutHelp }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             Task { await load(item) }
@@ -168,6 +178,9 @@ struct ContentView: View {
                 Label("Clear Board", systemImage: "trash")
             }
             Divider()
+            Button { showShortcutHelp = true } label: {
+                Label("One-Tap Screenshot Shortcut", systemImage: "bolt.fill")
+            }
             if learnedCount > 0 {
                 Button(role: .destructive) {
                     LearnedPieces.reset(); learnedCount = 0; showToast("Learned pieces cleared")
@@ -228,7 +241,60 @@ struct ContentView: View {
                 }
             }
 
+            Button { showShortcutHelp = true } label: {
+                Label("Set up one-tap screenshot (Shortcuts)", systemImage: "bolt.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+
             if let errorText { errorBanner(errorText) }
+        }
+    }
+
+    private var shortcutHelp: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Screenshot your chess app and jump straight to the best move with one press.")
+                        .foregroundStyle(Theme.muted)
+                    helpStep(1, "Open the **Shortcuts** app and tap **+** to make a new shortcut.")
+                    helpStep(2, "Add the **Take Screenshot** action.")
+                    helpStep(3, "Add **Find Best Move** (search \"ChessEye\"). It uses the screenshot automatically.")
+                    helpStep(4, "Name it, then trigger it from **Settings → Accessibility → Touch → Back Tap**, the **Action Button**, or Control Center.")
+                    Button {
+                        if let url = URL(string: "shortcuts://create-shortcut") { openURL(url) }
+                    } label: {
+                        Label("Open Shortcuts", systemImage: "arrow.up.forward.app")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(Color.black)
+                    }
+                    .padding(.top, 6)
+                }
+                .padding(20)
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle("One-Tap Shortcut")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showShortcutHelp = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func helpStep(_ n: Int, _ text: LocalizedStringKey) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(n)")
+                .font(.subheadline.weight(.bold))
+                .frame(width: 28, height: 28)
+                .background(Theme.accent.opacity(0.2), in: Circle())
+                .foregroundStyle(Theme.accent)
+            Text(text).font(.subheadline)
         }
     }
 
