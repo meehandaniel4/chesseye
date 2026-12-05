@@ -4,6 +4,7 @@ import PhotosUI
 @main
 struct ChessEyeApp: App {
     init() {
+        BestMoveNotifications.configure()
         Task { @MainActor in StockfishEngine.shared.startIfNeeded() }
     }
 
@@ -35,6 +36,7 @@ struct ContentView: View {
     @StateObject private var engine = StockfishEngine.shared
     @StateObject private var incoming = IncomingImage.shared
     @State private var showShortcutHelp = false
+    @State private var notifyAfterAnalysis = false
 
     @State private var board: Board?
     @State private var whiteAtBottom = true
@@ -116,6 +118,7 @@ struct ContentView: View {
         .onReceive(incoming.$image) { img in
             guard let img else { return }
             incoming.image = nil
+            notifyAfterAnalysis = true
             showScreenshot = false
             showShortcutHelp = false
             Task { await scan(img) }
@@ -124,6 +127,12 @@ struct ContentView: View {
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             Task { await load(item) }
+        }
+        .onChange(of: engine.isThinking) { wasThinking, isThinking in
+            guard wasThinking && !isThinking, notifyAfterAnalysis else { return }
+            notifyAfterAnalysis = false
+            guard let board, let move = engine.bestLine?.pv.first else { return }
+            BestMoveNotifications.sendBestMove(board.moveLabel(move))
         }
     }
 
@@ -816,6 +825,7 @@ struct ContentView: View {
             if whiteToMove != (mySide == "w") { whiteToMove = mySide == "w" }
             pickingKing = false
         case .failure(let e):
+            notifyAfterAnalysis = false
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorText = e.localizedDescription
             if board != nil { goHome(); errorText = e.localizedDescription }
