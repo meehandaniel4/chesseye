@@ -4,3 +4,5 @@ build/
 *.xcodeproj
 Payload/
 *.ipa
+Curbside/build/
+Curbside/Payload/

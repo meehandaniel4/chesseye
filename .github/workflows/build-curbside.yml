@@ -1,0 +1,58 @@
+name: Build Curbside IPA
+
+on:
+  push:
+    paths:
+      - "Curbside/**"
+      - ".github/workflows/build-curbside.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: Curbside
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild -project Curbside.xcodeproj -scheme Curbside \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -n 200
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Curbside.app Payload/
+          zip -qry Curbside.ipa Payload
+          ls -lh Curbside.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Curbside-ipa
+          path: Curbside/Curbside.ipa
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: curbside-v1.0.${{ github.run_number }}
+          name: Curbside v1.0.${{ github.run_number }}
+          files: Curbside/Curbside.ipa
+          make_latest: false
+          body: |
+            Curbside — spot cars, build your garage. Unsigned IPA: sideload with Sideloadly, AltStore or SideStore.
+            Built from ${{ github.sha }}.
