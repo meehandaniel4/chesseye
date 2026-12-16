@@ -27,3 +27,9 @@ Game Center needs the app signed with your own Apple Developer team, the Game Ce
 `brew install xcodegen && cd Curbside && xcodegen generate`, then open `Curbside.xcodeproj`. Every push that touches `Curbside/` builds an unsigned IPA in GitHub Actions; pushes to `main` also publish a `curbside-v1.0.N` release.
 
 All data (cars, photos, streaks) stays on the phone; only the scan photo is sent to the Claude API for recognition.
+
+## Web version
+`web/index.html` is the same game as a Claude artifact page: https://claude.ai/artifact/5qCSg49xQFuFEH7tYd7RTe
+- Car recognition runs on each player's own Claude account (no API key).
+- Each player's garage is saved privately to their account; a shared leaderboard ranks everyone the page is shared with (Contributor access needed to post a score).
+- The page can't open a live camera, so "Take photo" uses the phone's camera picker, then you hold to scan the photo.

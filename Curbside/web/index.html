@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Curbside car spotter</title>
+<meta name="claude:search" content="Curbside is a car-spotting game. Take a photo of a car on the street, hold the scan button for three seconds and Claude identifies the make, model and value, which goes into your garage. Daily bounties, streaks, rarity tiers, milestones and a shared leaderboard, styled with red and white curb stripes. Similar to collection games like a real-world car Pokédex.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;800;900&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#141519);--ink:light-dark(#141519,#f4f4f6);--soft:light-dark(#5d6170,#a9adb9);
+--panel:light-dark(#f3f3f5,#1e2026);--line:light-dark(#e2e3e8,#2d3038);
+--red:#d7261e;--red2:light-dark(#fbe3e1,#3a1715);--blue:light-dark(#1f4cff,#6f8dff);
+--road:light-dark(#2a2c33,#0d0e11)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip;display:flex;flex-direction:column}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+claude-header{display:block;border-bottom:1px solid var(--line)}
+.top{display:flex;align-items:center;gap:10px;padding:10px max(16px,env(safe-area-inset-left,0px));min-height:56px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:900;font-size:22px;letter-spacing:-.02em;margin-right:auto}
+.brand b{display:inline-block;width:26px;height:16px;border-radius:3px;background:repeating-linear-gradient(115deg,var(--red) 0 7px,#fff 7px 12px);box-shadow:inset 0 0 0 1px var(--line)}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:6px 12px;min-height:40px;font-weight:700;font-size:15px}
+.chip.hot{color:var(--red);border-color:var(--red)}
+main{flex:1;overflow-y:auto;overflow-x:clip}
+section.view{max-width:1100px;margin:0 auto;padding:16px max(16px,env(safe-area-inset-left,0px)) 28px}
+section.view[hidden]{display:none!important}
+h1,h2{line-height:1.05;margin:0}
+h1{font-size:clamp(30px,6vw,46px);font-weight:900;letter-spacing:-.03em}
+h2{font-size:22px;font-weight:800;margin:26px 0 10px}
+.soft{color:var(--soft)}
+.tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line);background:var(--bg);padding-bottom:env(safe-area-inset-bottom,0px)}
+.tabs button{background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 4px;min-height:56px;font-size:13px;font-weight:700;color:var(--soft)}
+.tabs button[aria-current=page]{color:var(--red)}
+/* spot */
+#v-spot:not([hidden]){display:grid;gap:16px;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start}
+@media(max-width:760px){#v-spot:not([hidden]){grid-template-columns:minmax(0,1fr)}}
+.stage{position:relative;aspect-ratio:4/3;border-radius:18px;overflow:hidden;background:var(--road)}
+.stage svg.scene,.stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.frame{position:absolute;inset:9%;pointer-events:none}
+.frame i{position:absolute;width:13%;aspect-ratio:1;border:4px solid #fff;filter:drop-shadow(0 1px 2px #0008)}
+.frame i:nth-child(1){top:0;left:0;border-right:0;border-bottom:0;border-radius:8px 0 0 0}
+.frame i:nth-child(2){top:0;right:0;border-left:0;border-bottom:0;border-radius:0 8px 0 0}
+.frame i:nth-child(3){bottom:0;left:0;border-right:0;border-top:0;border-radius:0 0 0 8px}
+.frame i:nth-child(4){bottom:0;right:0;border-left:0;border-top:0;border-radius:0 0 8px 0}
+.stage.on .frame i{border-color:var(--red)}
+.beam{position:absolute;top:9%;bottom:9%;width:18%;left:9%;background:linear-gradient(90deg,transparent,#ff3b30aa,transparent);opacity:0}
+.stage.on .beam{opacity:1;animation:sweep 1s ease-in-out infinite alternate}
+@keyframes sweep{to{left:73%}}
+@media(prefers-reduced-motion:reduce){.stage.on .beam{animation:none;left:41%}}
+.stage .hint{position:absolute;left:0;right:0;bottom:0;padding:28px 16px 14px;color:#fff;font-weight:700;background:linear-gradient(transparent,#000a);text-align:center}
+.controls{display:flex;align-items:center;justify-content:center;gap:22px;margin-top:16px}
+.ghost{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:10px 16px;min-height:48px;font-weight:700}
+.hold{position:relative;width:112px;height:112px;border-radius:50%;border:0;background:var(--red);color:#fff;display:grid;place-items:center;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;box-shadow:0 6px 18px #d7261e55}
+.hold svg.ring{position:absolute;inset:-8px;width:128px;height:128px;transform:rotate(-90deg)}
+.hold svg.ring circle{fill:none;stroke-width:6}
+.hold span{font-weight:900;font-size:15px;letter-spacing:.02em;display:flex;flex-direction:column;align-items:center;gap:2px;pointer-events:none}
+.hold[disabled]{opacity:.45;cursor:not-allowed;box-shadow:none}
+.hold.busy{background:var(--ink);color:var(--bg)}
+.readout{text-align:center;min-height:26px;font-weight:700;margin-top:10px}
+.side{display:grid;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.big{font-size:clamp(32px,6vw,44px);font-weight:900;letter-spacing:-.03em;line-height:1.05;color:var(--red)}
+.row{display:flex;align-items:center;gap:10px}
+.row .grow{flex:1}
+.bounty{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.bounty:first-of-type{border-top:0}
+.bounty .tick{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--red2);color:var(--red);flex:none}
+.bounty.done .tick{background:var(--red);color:#fff}
+.bounty.done .t{text-decoration:line-through;color:var(--soft)}
+.bounty .grow{flex:1}
+.amt{font-weight:800;white-space:nowrap}
+.note{font-size:14px;color:var(--soft)}
+.banner{border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:12px}
+/* garage */
+.summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:end;background:var(--road);color:#fff;border-radius:18px;padding:20px;position:relative;overflow:hidden}
+.summary::after{content:"";position:absolute;left:0;right:0;bottom:0;height:10px;background:repeating-linear-gradient(115deg,var(--red) 0 22px,#fff 22px 40px)}
+.summary .big{color:#fff;font-size:clamp(36px,8vw,58px)}
+.summary .soft{color:#c9ccd6}
+@media(max-width:560px){.summary{grid-template-columns:minmax(0,1fr)}}
+.bar{height:10px;border-radius:99px;background:#ffffff26;overflow:hidden;margin:8px 0 4px}
+.bar>i{display:block;height:100%;background:var(--red)}
+.ms{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.ms span{font-size:13px;font-weight:700;border-radius:99px;padding:3px 9px;border:1px solid #ffffff40;color:#c9ccd6}
+.ms span.got{background:#fff;color:#141519;border-color:#fff}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 10px}
+.tools input,.tools select{min-height:44px;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:8px 12px;font-size:16px}
+.tools input{flex:1 1 220px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.chips button{border:1px solid var(--line);background:var(--panel);border-radius:99px;padding:6px 12px;min-height:40px;font-size:14px;font-weight:700}
+.chips button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.car{text-align:left;border:1px solid var(--line);background:var(--panel);border-radius:16px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.car .ph{aspect-ratio:4/3;border-radius:10px;overflow:hidden;background:var(--road);display:grid;place-items:center;color:#fff}
+.car .ph img{width:100%;height:100%;object-fit:cover}
+.car .nm{font-weight:800;line-height:1.2}
+.car .row{font-size:14px}
+.rb{display:inline-flex;align-items:center;gap:5px;font-weight:800;font-size:13px}
+.rb::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--c)}
+.empty{text-align:center;padding:40px 16px}
+.empty svg{width:220px;max-width:70%;height:auto}
+/* board */
+.lb{list-style:none;padding:0;margin:0;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.lb li{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 14px;border-top:1px solid var(--line)}
+.lb li:first-child{border-top:0}
+.lb li.me{background:var(--red2)}
+.lb .rk{font-weight:900;font-size:20px;text-align:center}
+.lb li:nth-child(-n+3) .rk{color:var(--red)}
+.lb .who{font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb .sub{font-size:13px;color:var(--soft)}
+.lb .v{font-weight:900;font-size:18px}
+.recs{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.recs .card b{display:block;font-size:22px;font-weight:900;line-height:1.15}
+.tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.tiers div{border:1px solid var(--line);border-radius:12px;padding:8px 10px;font-size:14px}
+.tiers div.on{background:var(--red);color:#fff;border-color:var(--red)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}
+td:last-child,th:last-child{text-align:right}
+/* sheet */
+.sheet{position:fixed;inset:0;background:#0008;display:flex;align-items:flex-end;justify-content:center;z-index:10}
+.sheet[hidden]{display:none}
+.sheet .box{background:var(--bg);width:min(560px,100%);max-height:92%;overflow-y:auto;border-radius:22px 22px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom,0px))}
+@media(min-width:700px){.sheet{align-items:center}.sheet .box{border-radius:22px}}
+.sheet .hero{aspect-ratio:16/10;border-radius:16px;overflow:hidden;background:var(--road);display:grid;place-items:center;color:#fff;margin-bottom:14px}
+.sheet .hero img{width:100%;height:100%;object-fit:cover}
+.sheet h3{font-size:clamp(26px,6vw,34px);font-weight:900;line-height:1.05;margin:6px 0 4px;letter-spacing:-.02em}
+.earn{font-size:clamp(40px,10vw,56px);font-weight:900;color:var(--red);letter-spacing:-.03em;line-height:1.1}
+.lines{border:1px solid var(--line);border-radius:14px;padding:0 12px;margin:12px 0}
+.lines div{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--line);font-size:15px}
+.lines div:first-child{border-top:0}
+.btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.btns button{flex:1 1 140px;min-height:48px;border-radius:999px;font-weight:800;border:1px solid var(--line);background:var(--panel)}
+.btns .pri{background:var(--red);border-color:var(--red);color:#fff}
+.btns .danger{color:var(--red)}
+.ms-un{border:2px solid var(--red);border-radius:14px;padding:10px 12px;font-weight:800;margin:10px 0}
+#toast{position:fixed;left:50%;top:76px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:999px;font-weight:700;font-size:15px;z-index:20;max-width:calc(100% - 32px);text-align:center}
+#toast[hidden]{display:none}
+</style>
+</head>
+<body>
+<claude-header>
+  <div class="top">
+    <div class="brand"><b></b>Curbside</div>
+    <button class="chip" id="streak" type="button" aria-label="Streak"><svg class="i" viewBox="0 0 24 24"><path d="M12 2c1 4-4 6-4 11a4 4 0 0 0 8 0c0-2-1-3-1-3 2 1 3 3 3 5a6 6 0 0 1-12 0c0-6 6-8 6-13Z"/></svg><span id="streakN">0 days</span></button>
+  </div>
+</claude-header>
+
+<main id="main">
+  <section class="view" id="v-spot">
+    <div>
+      <div class="stage" id="stage">
+        <svg class="scene" id="scene" viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8a5c"/><stop offset="1" stop-color="#ffc9a3"/></linearGradient>
+            <linearGradient id="paint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff4a3d"/><stop offset="1" stop-color="#b5171a"/></linearGradient>
+            <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#bfe3ff"/><stop offset="1" stop-color="#4c6c8f"/></linearGradient>
+          </defs>
+          <rect width="400" height="300" fill="url(#sky)"/>
+          <circle cx="320" cy="70" r="26" fill="#fff3d6"/>
+          <g fill="#f3a888"><rect x="0" y="90" width="70" height="120"/><rect x="62" y="60" width="54" height="150"/><rect x="250" y="80" width="80" height="130"/><rect x="322" y="105" width="78" height="105"/></g>
+          <g fill="#de7f66"><rect x="110" y="110" width="66" height="100"/><rect x="180" y="96" width="70" height="114"/></g>
+          <g fill="#ffd9c2" opacity=".7"><rect x="122" y="124" width="10" height="12"/><rect x="142" y="124" width="10" height="12"/><rect x="122" y="146" width="10" height="12"/><rect x="194" y="112" width="10" height="12"/><rect x="214" y="112" width="10" height="12"/><rect x="194" y="134" width="10" height="12"/><rect x="234" y="134" width="10" height="12"/></g>
+          <rect y="206" width="400" height="10" fill="#fff"/>
+          <g fill="#d7261e"><path d="M0 206h22l-6 10H0z"/><path d="M40 206h22l-6 10H34z"/><path d="M80 206h22l-6 10H74z"/><path d="M120 206h22l-6 10h-22z"/><path d="M160 206h22l-6 10h-22z"/><path d="M200 206h22l-6 10h-22z"/><path d="M240 206h22l-6 10h-22z"/><path d="M280 206h22l-6 10h-22z"/><path d="M320 206h22l-6 10h-22z"/><path d="M360 206h22l-6 10h-22z"/></g>
+          <rect y="216" width="400" height="84" fill="#2a2c33"/>
+          <g fill="#f4f4f6" opacity=".55"><rect x="20" y="270" width="40" height="5"/><rect x="110" y="270" width="40" height="5"/><rect x="200" y="270" width="40" height="5"/><rect x="290" y="270" width="40" height="5"/></g>
+          <g transform="translate(30 116)">
+            <ellipse cx="170" cy="126" rx="160" ry="10" fill="#000" opacity=".35"/>
+            <path d="M14 108C14 92 24 84 54 80L112 72C132 50 160 38 198 36C238 34 264 44 294 70L344 78C366 82 376 92 376 108V118H14Z" fill="url(#paint)"/>
+            <path d="M24 100H366" stroke="#ff8a80" stroke-width="2" opacity=".6"/>
+            <path d="M132 72C147 54 168 46 194 45L198 72Z" fill="url(#glass)"/>
+            <path d="M208 45C232 46 250 54 270 72H208Z" fill="url(#glass)"/>
+            <rect x="350" y="86" width="20" height="8" rx="3" fill="#fff3d6"/>
+            <rect x="16" y="90" width="14" height="7" rx="3" fill="#ffb3a8"/>
+            <circle cx="88" cy="118" r="24" fill="#16171b"/><circle cx="88" cy="118" r="11" fill="#c9ccd6"/>
+            <circle cx="302" cy="118" r="24" fill="#16171b"/><circle cx="302" cy="118" r="11" fill="#c9ccd6"/>
+          </g>
+        </svg>
+        <img id="shot" alt="Your photo" hidden>
+        <div class="beam"></div>
+        <div class="frame"><i></i><i></i><i></i><i></i></div>
+        <div class="hint" id="hint">Take a photo of a car, then hold to scan</div>
+      </div>
+      <div class="controls">
+        <label class="ghost" for="cam"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="4"/></svg><span id="camLabel">Take photo</span></label>
+        <input id="cam" type="file" accept="image/*" capture="environment" hidden>
+        <button class="hold" id="hold" type="button" aria-label="Hold for three seconds to scan">
+          <svg class="ring" viewBox="0 0 128 128" aria-hidden="true"><circle cx="64" cy="64" r="60" stroke="var(--line)"/><circle id="arc" cx="64" cy="64" r="60" stroke="var(--blue)" stroke-linecap="round" stroke-dasharray="377" stroke-dashoffset="377"/></svg>
+          <span id="holdTxt"><svg class="i" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/></svg>HOLD</span>
+        </button>
+      </div>
+      <div class="readout" id="readout" role="status" aria-live="polite"></div>
+    </div>
+    <div class="side">
+      <div id="notice"></div>
+      <div class="card">
+        <div class="soft">Garage value</div>
+        <div class="big" id="sideValue">$0</div>
+        <div class="soft" id="sideCount">No cars yet</div>
+      </div>
+      <div class="card">
+        <div class="row"><strong class="grow">Daily bounties</strong><span class="soft" id="sideReset"></span></div>
+        <div id="sideBounties"></div>
+      </div>
+      <p class="note">Hold the button for 3 seconds. Let go early to cancel. New models add their value to your garage; the same model twice still counts for bounties.</p>
+    </div>
+  </section>
+
+  <section class="view" id="v-garage" hidden>
+    <div class="summary">
+      <div>
+        <div class="soft">Garage value</div>
+        <div class="big" id="gValue">$0</div>
+        <div class="soft" id="gStats"></div>
+      </div>
+      <div>
+        <div id="gNext" class="soft"></div>
+        <div class="bar"><i id="gBar" style="width:0"></i></div>
+        <div class="ms" id="gMs"></div>
+      </div>
+    </div>
+    <div class="tools">
+      <input id="q" type="search" placeholder="Search make, model, colour or rarity" aria-label="Search garage">
+      <select id="sort" aria-label="Sort">
+        <option value="high">Highest value</option><option value="low">Lowest value</option><option value="new">Newest</option><option value="type">Vehicle type</option>
+      </select>
+    </div>
+    <div class="chips" id="rchips"></div>
+    <div id="gList"></div>
+  </section>
+
+  <section class="view" id="v-board" hidden>
+    <h1>Leaderboard</h1>
+    <p class="soft" id="bNote">Ranked by garage value among everyone this page is shared with.</p>
+    <div id="nemesis"></div>
+    <ol class="lb" id="lb"></ol>
+    <h2>Your records</h2>
+    <div class="recs" id="recs"></div>
+  </section>
+
+  <section class="view" id="v-bounties" hidden>
+    <h1>Daily bounties</h1>
+    <p class="soft"><span id="reset"></span> · the same three targets for everyone today</p>
+    <div class="card" id="bList"></div>
+    <h2>Streak</h2>
+    <p class="soft" id="streakTxt"></p>
+    <div class="tiers" id="tiers"></div>
+    <h2>How scoring works</h2>
+    <p>Base value is the middle of the car's current US market range. A rarity bonus is added by base value:</p>
+    <table><thead><tr><th>Rarity</th><th>Base value</th><th>Bonus</th></tr></thead><tbody id="rtab"></tbody></table>
+    <p>Screen icons, models famous from film, TV or games, earn +25%. Beaters worth under $6k earn +$1.5k. Your streak adds its percentage to every new car. Bounty rewards and the all-three bonus go straight into your garage value.</p>
+  </section>
+</main>
+
+<nav class="tabs" aria-label="Views">
+  <button type="button" data-v="spot"><svg class="i" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="3"/></svg>Spot</button>
+  <button type="button" data-v="garage"><svg class="i" viewBox="0 0 24 24"><path d="M3 21V9l9-5 9 5v12"/><path d="M7 21v-7h10v7M7 17h10"/></svg>Garage</button>
+  <button type="button" data-v="board"><svg class="i" viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 6h3a3 3 0 0 1-3 4M7 6H4a3 3 0 0 0 3 4"/></svg>Leaders</button>
+  <button type="button" data-v="bounties"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>Bounties</button>
+</nav>
+
+<div class="sheet" id="sheet" hidden><div class="box" id="sheetBox" role="dialog" aria-modal="true" aria-label="Vehicle"></div></div>
+<div id="toast" role="status" hidden></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const C=window.claude;
+const use=n=>C&&C.use?C.use(n).catch(()=>null):Promise.resolve(null);
+
+/* ---------- rules of the game ---------- */
+const RAR=[["Common",0,250,"#8b93a1"],["Uncommon",20000,1000,"#22a35a"],["Rare",40000,2500,"#1f6fff"],["Epic",80000,7500,"#8b3dff"],["Legendary",250000,20000,"#d99a00"],["Mythic",1000000,50000,"#e5256b"]]
+  .map(([name,min,bonus,color],i)=>({name,min,bonus,color,i}));
+const rarity=v=>RAR.filter(r=>v>=r.min).pop();
+const TIERS=[[3,2],[7,5],[14,10],[30,15]];
+const streakPct=d=>(TIERS.filter(t=>d>=t[0]).pop()||[0,0])[1];
+const MS=[[1e5,"Driveway"],[1e6,"Millionaire Row"],[5e6,"Collector"],[1e7,"Showroom"],[2.5e7,"Concours"],[5e7,"Museum"],[1e8,"Curb Legend"]];
+const BODIES=["sedan","coupe","convertible","hatchback","wagon","suv","pickup","van","sports","supercar","motorcycle","commercial","other"];
+const SWEEP=10000, BEATER=6000, HOLD_MS=3000;
+
+const money=v=>{v=Math.round(v||0);const a=Math.abs(v);
+  if(a>=1e6)return'$'+(v/1e6).toFixed(a%1e6?1:0).replace(/\.0$/,'')+'M';
+  if(a>=1e4)return'$'+Math.round(v/1e3)+'k';
+  if(a>=1e3)return'$'+(v/1e3).toFixed(1).replace(/\.0$/,'')+'k';
+  return'$'+v};
+const dollars=v=>'$'+Math.round(v||0).toLocaleString('en-US');
+const dayKey=(d=new Date())=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const addDays=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+function streakDays(keys){const s=new Set(keys);let d=new Date();if(!s.has(dayKey(d))){d=addDays(d,-1);if(!s.has(dayKey(d)))return 0}
+  let n=0;while(s.has(dayKey(d))){n++;d=addDays(d,-1)}return n}
+
+const year0=c=>{const m=String(c.years||'').match(/\d{4}/g);return m?Math.min(...m.map(Number)):3000};
+const BOUNTIES=[
+  ...[["suv","Spot an SUV",2000],["pickup","Spot a pickup",2500],["convertible","Spot a convertible",5000],["van","Spot a van",3000],["coupe","Spot a coupe",3000],["wagon","Spot a wagon",6000],["hatchback","Spot a hatchback",2500],["sports","Spot a sports car",5000],["commercial","Spot a work truck",4000]]
+    .map(([b,t,r])=>({id:'body-'+b,title:t,reward:r,test:c=>c.body===b})),
+  ...[["red",2500],["blue",2000],["white",1500],["black",1500],["yellow",6000],["green",5000],["orange",6000],["silver",1500]]
+    .map(([k,r])=>({id:'color-'+k,title:'Spot a '+k+' car',reward:r,test:c=>String(c.color).toLowerCase().includes(k)})),
+  {id:'era-90',title:'Spot a pre-1990 car',reward:7500,test:c=>year0(c)<1990},
+  {id:'era-00',title:'Spot a pre-2000 car',reward:4000,test:c=>year0(c)<2000},
+  {id:'rare',title:'Spot a Rare or better',reward:5000,test:c=>c.base>=40000},
+  {id:'epic',title:'Spot an Epic or better',reward:10000,test:c=>c.base>=80000},
+  {id:'beater',title:'Spot a beater under $6k',reward:3000,test:c=>c.base<BEATER},
+  {id:'icon',title:'Spot a screen icon',reward:7500,test:c=>!!c.icon},
+];
+function todays(d=new Date()){
+  let h=2166136261;for(const ch of dayKey(d)){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)>>>0}
+  const rnd=()=>{h=(h+0x6D2B79F5)>>>0;let t=h;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296};
+  const out=[],kinds=new Set();let tries=0;
+  while(out.length<3&&tries++<300){const b=BOUNTIES[Math.floor(rnd()*BOUNTIES.length)],k=b.id.split('-')[0];
+    if(out.includes(b)||kinds.has(k))continue;kinds.add(k);out.push(b)}
+  return out}
+
+function valueLines(low,high,icon,pct){
+  const base=Math.max(0,Math.round((low+high)/2)),r=rarity(base);
+  const L=[{k:'base',label:'Base value',amt:base},{k:'rarity',label:r.name+' rarity',amt:r.bonus}];
+  if(icon)L.push({k:'icon',label:'Screen icon',amt:Math.round(base*.25)});
+  if(base>0&&base<BEATER)L.push({k:'beater',label:'Beater bonus',amt:1500});
+  if(pct){const sub=L.reduce((a,l)=>a+l.amt,0);L.push({k:'streak',label:'Streak bonus '+pct+'%',amt:Math.round(sub*pct/100)})}
+  return L}
+const total=c=>(c.lines||[]).reduce((a,l)=>a+(+l.amt||0),0);
+const modelKey=c=>(c.make+' '+c.model).toLowerCase().replace(/[^a-z0-9]/g,'');
+
+/* ---------- state & storage ---------- */
+let db=null,user=null,uid=null,col=null,ready=false,local=false,canBoard=true;
+let cars=[],meta={day:'',done:[],cash:0,days:[],best:0},board=[],names={};
+const garageValue=()=>cars.reduce((a,c)=>a+total(c),0)+(meta.cash||0);
+const doneToday=()=>meta.day===dayKey()?meta.done:[];
+
+function loadLocal(){try{const s=JSON.parse(localStorage.getItem('curbside')||'null');if(s){cars=s.cars||[];meta=s.meta||meta}}catch(e){}}
+function saveLocal(){try{localStorage.setItem('curbside',JSON.stringify({cars,meta}))}catch(e){}}
+
+async function saveCar(c){if(local)return saveLocal();await col.doc(c.id).set(c)}
+async function saveMeta(){if(local)return saveLocal();await col.doc('meta').set(meta)}
+async function delCar(c){if(local)return saveLocal();await col.doc(c.id).delete()}
+async function postScore(){
+  if(local||!db||!uid||!canBoard)return;
+  const best=[...cars].sort((a,b)=>total(b)-total(a))[0];
+  try{await db.doc('board/'+uid).set({value:garageValue(),cars:cars.length,streak:streakDays(meta.days),
+      best:best?(best.make+' '+best.model).slice(0,80):'',updated:Date.now()})}
+  catch(e){if(e&&e.code==='invalid_argument'){canBoard=false;renderBoard()}}
+}
+
+async function init(){
+  const timer=setTimeout(()=>{if(!ready){notice('Your garage can\u2019t be reached yet. Scans will wait until it loads.')}},10000);
+  [db,user]=await Promise.all([use('db'),use('user')]);
+  uid=user?await user.id().catch(()=>null):null;
+  if(!db||!uid){clearTimeout(timer);local=true;loadLocal();ready=true;
+    notice('Your garage is kept in this browser only. Open the page in Claude, signed in, to save it to your account and join the leaderboard.');
+    renderAll();return}
+  col=db.collection('data/users/'+uid);
+  col.onSnapshot(snap=>{
+    const m=snap.docs.find(d=>d.id==='meta');
+    if(m)meta={...{day:'',done:[],cash:0,days:[],best:0},...m.data()};
+    cars=snap.docs.filter(d=>d.id!=='meta').map(d=>({...d.data(),id:d.id})).filter(c=>c.make);
+    if(!snap.metadata.fromCache){ready=true;clearTimeout(timer);notice('')}
+    renderAll()},
+   e=>{clearTimeout(timer);notice('Your garage couldn\u2019t be loaded ('+esc(e.code)+'). Reopen the page to try again.')});
+  db.collection('board').orderBy('value','desc').limit(100).onSnapshot(async s=>{
+    board=s.docs.map(d=>({...d.data(),id:d.id}));
+    const ids=board.map(b=>b.id).filter(id=>!(id in names));
+    if(ids.length&&user.profiles){try{const ps=await user.profiles(ids);for(const id of ids)names[id]=(ps[id]&&ps[id].name)||''}catch(e){}}
+    renderBoard()},()=>{});
+  if(user.can){const w=await user.can('data.write').catch(()=>null);if(w===false){canBoard=false}}
+}
+function notice(t){$('#notice').innerHTML=t?'<div class="banner">'+t+'</div>':''}
+
+/* ---------- Claude recognition ---------- */
+let sample=null,imagesOK=false,sampleChecked=false;
+use('sample').then(async s=>{sample=s;sampleChecked=true;if(s){const l=await s.limits().catch(()=>null);imagesOK=!!(l&&l.images)}updateHold()});
+
+const PROMPT=`You are the recognition engine of Curbside, a car-spotting game. The image is a photo the player just took on the street.
+Identify the single most prominent real road vehicle (car, truck, van, SUV, motorcycle, bus, RV or work vehicle). Be as specific as the photo allows: make, model, and trim or generation if visible.
+If there is no real road vehicle (a toy, a picture on a screen or poster, a boat, a plane, only people, or too blurry or dark), set is_vehicle to false with a short friendly reason, and use empty strings and zeros elsewhere.
+Reply with only one JSON object with exactly these fields:
+{"is_vehicle": true, "reason": "", "make": "Porsche", "model": "911 Carrera", "years": "2019-2024", "body_type": "sports", "color": "orange", "value_low_usd": 95000, "value_high_usd": 140000, "screen_icon": false, "screen_icon_note": "", "fun_fact": "One short true sentence about this model."}
+body_type is one of: ${BODIES.join(', ')}. Use sports for sports cars under about $250k and supercar above.
+color is the main paint colour in plain words. value_low_usd and value_high_usd are a realistic current US market value range in whole dollars for this vehicle in typical condition (used price for older cars, collector price for classics and exotics).
+screen_icon is true only if this model is widely famous from a film, TV series or video game; screen_icon_note names it in a few words.`;
+
+async function identify(blob,signal){
+  const r=await sample.json(PROMPT,{images:[blob],signal,modelTier:'default'});
+  if(!r||typeof r!=='object')throw{code:'invalid_json'};
+  if(!r.is_vehicle||!r.make)throw{code:'not_vehicle',message:String(r.reason||'')};
+  const n=x=>Math.max(0,Math.round(Number(x)||0));
+  let lo=n(r.value_low_usd),hi=n(r.value_high_usd);if(hi<lo)[lo,hi]=[hi,lo];
+  const body=BODIES.includes(String(r.body_type).toLowerCase())?String(r.body_type).toLowerCase():'other';
+  return{make:String(r.make).slice(0,60),model:String(r.model||'').slice(0,80),years:String(r.years||'').slice(0,20),body,
+    color:String(r.color||'').slice(0,30),lo,hi,icon:!!r.screen_icon,iconNote:String(r.screen_icon_note||'').slice(0,120),fact:String(r.fun_fact||'').slice(0,300)}
+}
+const ERR={not_granted:'Allow this page to use Claude to identify cars.',sampling_disabled:'Claude isn\u2019t available on this account.',
+  rate_limited:'Too many scans right now. Try again in a minute.',session_expired:'Sign in to Claude again to scan.',image_rejected:'That photo couldn\u2019t be read. Try another.',
+  refused:'That photo couldn\u2019t be checked. Try another angle.',invalid_json:'Couldn\u2019t read the result. Hold again.',images_unavailable:'This view can\u2019t send photos to Claude.'};
+
+/* ---------- adding a car ---------- */
+async function addCar(id,thumb){
+  const today=dayKey(),before=garageValue();
+  const sd=streakDays(meta.days),after=meta.days.includes(today)?sd:sd+1;
+  let car={id:'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),make:id.make,model:id.model,years:id.years,body:id.body,color:id.color,
+    lo:id.lo,hi:id.hi,icon:id.icon,iconNote:id.iconNote,fact:id.fact,at:Date.now(),thumb};
+  car.lines=valueLines(id.lo,id.hi,id.icon,streakPct(after));
+  car.base=car.lines[0].amt;
+  const owned=cars.find(c=>modelKey(c)===modelKey(car));
+  let earned=[];
+  if(owned){car=owned}else{cars.unshift(car);earned=car.lines.slice();if(!meta.days.includes(today))meta.days=[...meta.days,today].slice(-400)}
+  if(meta.day!==today){meta.day=today;meta.done=[]}
+  const tb=todays();
+  for(const b of tb)if(!meta.done.includes(b.id)&&b.test(car)){meta.done=[...meta.done,b.id];meta.cash=(meta.cash||0)+b.reward;earned.push({k:'bounty',label:'Bounty: '+b.title.replace(/^Spot an? /,''),amt:b.reward})}
+  if(tb.every(b=>meta.done.includes(b.id))&&!meta.done.includes('sweep')){meta.done=[...meta.done,'sweep'];meta.cash+=SWEEP;earned.push({k:'sweep',label:'All 3 bounties',amt:SWEEP})}
+  meta.best=Math.max(meta.best||0,streakDays(meta.days));
+  const hit=MS.filter(m=>garageValue()>=m[0]&&before<m[0]).pop();
+  renderAll();
+  try{if(!owned)await saveCar(car);await saveMeta();postScore()}
+  catch(e){toast(e&&e.code==='quota_exceeded'?'Garage storage is full. Delete a few cars to save new ones.':'Couldn\u2019t save. Check your connection.')}
+  return{car,owned:!!owned,earned,milestone:hit}
+}
+
+/* ---------- photo + hold-to-scan ---------- */
+let photo=null,phase='idle',ctl=null,req=null,t0=0,raf=0;
+const hold=$('#hold'),arc=$('#arc');
+
+function loadImage(file){return new Promise((res,rej)=>{const u=URL.createObjectURL(file),im=new Image();im.onload=()=>res({im,u});im.onerror=()=>{URL.revokeObjectURL(u);rej()};im.src=u})}
+function draw(im,max,q){const s=Math.min(1,max/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
+  c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c}
+
+$('#cam').addEventListener('change',async e=>{
+  const f=e.target.files&&e.target.files[0];e.target.value='';if(!f)return;
+  try{const{im,u}=await loadImage(f);
+    const big=draw(im,1600,.85),blob=await new Promise(r=>big.toBlob(r,'image/jpeg',.85));
+    const thumb=draw(im,360,.7).toDataURL('image/jpeg',.7);
+    if(photo)URL.revokeObjectURL(photo.u);
+    photo={blob,thumb,u};$('#shot').src=u;$('#shot').hidden=false;$('#scene').style.visibility='hidden';
+    $('#camLabel').textContent='Retake';$('#hint').textContent='Frame looks good? Hold to scan';updateHold()}
+  catch(err){toast('That photo couldn\u2019t be opened. Try another.')}
+});
+
+function updateHold(){
+  const can=!!(sample&&imagesOK);
+  hold.disabled=phase==='id';
+  hold.classList.toggle('busy',phase==='id');
+  if(phase==='idle'){
+    $('#readout').textContent=!can&&sampleChecked?'Scanning needs this page open in Claude.':(photo?'Hold for 3 seconds':'Take a photo of a car to start')}
+}
+function setArc(p){arc.setAttribute('stroke-dashoffset',String(377*(1-p)))}
+
+function start(){
+  if(phase!=='idle')return;
+  if(!photo){$('#cam').click();return}
+  if(!sample||!imagesOK){toast('Open this page in Claude to scan cars.');return}
+  if(!ready){toast('Your garage is still loading. Try again in a moment.');return}
+  phase='hold';$('#stage').classList.add('on');
+  ctl=new AbortController();req=identify(photo.blob,ctl.signal);req.catch(()=>{});
+  t0=performance.now();
+  const tick=now=>{if(phase!=='hold')return;const p=Math.min(1,(now-t0)/HOLD_MS);setArc(p);
+    $('#holdTxt').textContent=Math.floor(p*100)+'%';$('#readout').textContent='Scanning vehicle\u2026';
+    if(p>=1){done();return}raf=requestAnimationFrame(tick)};
+  raf=requestAnimationFrame(tick);
+}
+function stop(){
+  if(phase!=='hold')return;
+  cancelAnimationFrame(raf);ctl&&ctl.abort();reset();toast('Hold canceled. Hold for the full 3 seconds.')
+}
+function reset(){phase='idle';setArc(0);$('#stage').classList.remove('on');
+  $('#holdTxt').innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/></svg>HOLD';updateHold()}
+async function done(){
+  phase='id';navigator.vibrate&&navigator.vibrate(30);
+  $('#holdTxt').textContent='\u2026';$('#readout').textContent='Identifying\u2026';updateHold();
+  try{const id=await req;const out=await addCar(id,photo.thumb);reset();showResult(out)}
+  catch(e){reset();if(e&&e.code==='cancelled')return;
+    toast(e&&e.code==='not_vehicle'?(e.message||'No vehicle found. Frame the whole vehicle.'):(ERR[e&&e.code]||'Recognition unavailable. Try again.'))}
+}
+hold.addEventListener('pointerdown',e=>{if(e.button)return;e.preventDefault();hold.setPointerCapture(e.pointerId);start()});
+for(const ev of['pointerup','pointercancel'])hold.addEventListener(ev,stop);
+hold.addEventListener('contextmenu',e=>e.preventDefault());
+hold.addEventListener('keydown',e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat){e.preventDefault();start()}});
+hold.addEventListener('keyup',e=>{if(e.key===' '||e.key==='Enter')stop()});
+
+/* ---------- sheets ---------- */
+const sheet=$('#sheet'),box=$('#sheetBox');
+const rbadge=r=>'<span class="rb" style="--c:'+r.color+'">'+r.name+'</span>';
+const img=t=>typeof t==='string'&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(t)?'<img alt="" src="'+t+'">':'<svg class="i" style="width:56px;height:56px" viewBox="0 0 24 24"><path d="M3 15l2-5h11l3 4h2v3H3z"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg>';
+const sub=c=>[c.years,c.color,c.body].filter(Boolean).map(esc).join(' \u00b7 ');
+const lines=L=>'<div class="lines">'+L.map(l=>'<div><span>'+esc(l.label)+'</span><b>+'+dollars(l.amt)+'</b></div>').join('')+'</div>';
+function open(html){box.innerHTML=html;sheet.hidden=false;box.querySelector('button')?.focus()}
+function close(){sheet.hidden=true;box.innerHTML=''}
+sheet.addEventListener('click',e=>{if(e.target===sheet)close()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!sheet.hidden)close()});
+
+function showResult({car,owned,earned,milestone}){
+  const r=rarity(car.base),sum=earned.reduce((a,l)=>a+l.amt,0);
+  open('<div class="hero">'+img(car.thumb)+'</div>'+rbadge(r)+'<h3>'+esc(car.make+' '+car.model)+'</h3><div class="soft">'+sub(car)+'</div>'+
+    '<p style="margin:12px 0 0;font-weight:800">'+(owned?'Already in your garage':'Added to your garage')+'</p>'+
+    '<div class="earn">+'+dollars(sum)+'</div>'+
+    (earned.length?lines(earned):'<p class="note">You already have this model. Find a new one to grow your garage; bounties still count.</p>')+
+    (milestone?'<div class="ms-un">Milestone unlocked: '+esc(milestone[1])+' \u00b7 '+money(milestone[0])+' garage</div>':'')+
+    (car.icon&&car.iconNote?'<p><b>Screen icon.</b> '+esc(car.iconNote)+'</p>':'')+
+    (car.fact?'<p><b>Did you know?</b> '+esc(car.fact)+'</p>':'')+
+    '<div class="btns"><button class="pri" id="sKeep">Keep spotting</button><button id="sGarage">View garage</button></div>');
+  $('#sKeep').onclick=close;$('#sGarage').onclick=()=>{close();go('garage')};
+}
+function showCar(id){
+  const c=cars.find(x=>x.id===id);if(!c)return;const r=rarity(c.base);
+  open('<div class="hero">'+img(c.thumb)+'</div>'+rbadge(r)+'<h3>'+esc(c.make+' '+c.model)+'</h3><div class="soft">'+sub(c)+'</div>'+
+    '<div class="earn">'+dollars(total(c))+'</div><div class="soft">Market range '+money(c.lo)+'\u2013'+money(c.hi)+' \u00b7 spotted '+esc(new Date(c.at).toLocaleDateString())+'</div>'+
+    lines(c.lines||[])+(c.icon&&c.iconNote?'<p><b>Screen icon.</b> '+esc(c.iconNote)+'</p>':'')+(c.fact?'<p><b>Did you know?</b> '+esc(c.fact)+'</p>':'')+
+    '<div class="btns"><button class="pri" id="dClose">Done</button><button id="dCopy">Copy brag</button><button class="danger" id="dDel">Delete</button></div>');
+  $('#dClose').onclick=close;
+  $('#dCopy').onclick=async()=>{try{await navigator.clipboard.writeText('I spotted a '+c.make+' '+c.model+' on Curbside: '+dollars(total(c))+'. My garage is worth '+dollars(garageValue())+'.');toast('Copied')}catch(e){toast('Couldn\u2019t copy')}};
+  $('#dDel').onclick=async e=>{const b=e.currentTarget;if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Tap again to delete';return}
+    cars=cars.filter(x=>x.id!==c.id);close();renderAll();try{await delCar(c);postScore()}catch(err){toast('Couldn\u2019t delete. Try again.')}};
+}
+
+/* ---------- rendering ---------- */
+let filt=null;
+function renderSide(){
+  const v=garageValue();$('#sideValue').textContent=dollars(v);
+  $('#sideCount').textContent=cars.length?cars.length+(cars.length===1?' car':' cars')+' \u00b7 best '+money(Math.max(...cars.map(total))):'No cars yet';
+  const done=doneToday();
+  const html=todays().map(b=>{const d=done.includes(b.id);return'<div class="bounty'+(d?' done':'')+'"><span class="tick">'+(d?'\u2713':'')+'</span><span class="t grow">'+esc(b.title)+'</span><span class="amt">+'+money(b.reward)+'</span></div>'}).join('');
+  $('#sideBounties').innerHTML=html;$('#bList').innerHTML=html+'<div class="bounty'+(done.includes('sweep')?' done':'')+'"><span class="tick">'+(done.includes('sweep')?'\u2713':'')+'</span><span class="t grow">Complete all three</span><span class="amt">+'+money(SWEEP)+'</span></div>';
+  const sd=streakDays(meta.days),today=meta.days.includes(dayKey());
+  $('#streakN').textContent=sd+(sd===1?' day':' days');$('#streak').classList.toggle('hot',today&&sd>0);
+  $('#streakTxt').textContent=(today?'Streak safe for today. ':sd?'Spot a new car today to keep it going. ':'Spot a new car to start a streak. ')+'Current '+sd+' days, best '+Math.max(meta.best||0,sd)+'. The bonus is added to every new car\u2019s value.';
+  $('#tiers').innerHTML=TIERS.map(t=>'<div class="'+(sd>=t[0]?'on':'')+'"><b>'+t[0]+' days</b><br>+'+t[1]+'%</div>').join('');
+}
+function renderGarage(){
+  const v=garageValue();$('#gValue').textContent=dollars(v);
+  $('#gStats').textContent=cars.length+(cars.length===1?' car':' cars')+' \u00b7 '+streakDays(meta.days)+'-day streak'+(meta.cash?' \u00b7 '+money(meta.cash)+' from bounties':'');
+  const nx=MS.find(m=>v<m[0]),pv=(MS.filter(m=>v>=m[0]).pop()||[0])[0];
+  $('#gNext').textContent=nx?money(nx[0]-v)+' to '+nx[1]+' ('+money(nx[0])+')':'Every milestone unlocked';
+  $('#gBar').style.width=(nx?Math.max(2,100*(v-pv)/(nx[0]-pv)):100)+'%';
+  $('#gMs').innerHTML=MS.map(m=>'<span class="'+(v>=m[0]?'got':'')+'" title="'+m[1]+'">'+money(m[0])+'</span>').join('');
+  $('#rchips').innerHTML='<button type="button" data-r="" aria-pressed="'+(filt===null)+'">All '+cars.length+'</button>'+
+    RAR.map(r=>'<button type="button" data-r="'+r.i+'" aria-pressed="'+(filt===r.i)+'">'+r.name+' '+cars.filter(c=>rarity(c.base).i===r.i).length+'</button>').join('');
+  const q=$('#q').value.trim().toLowerCase(),s=$('#sort').value;
+  let list=cars.filter(c=>filt===null||rarity(c.base).i===filt).filter(c=>!q||[c.make,c.model,c.color,c.body,rarity(c.base).name].join(' ').toLowerCase().includes(q));
+  const by={high:(a,b)=>total(b)-total(a),low:(a,b)=>total(a)-total(b),new:(a,b)=>b.at-a.at,type:(a,b)=>String(a.body).localeCompare(b.body)||total(b)-total(a)}[s];
+  list.sort(by);
+  $('#gList').innerHTML=!cars.length?'<div class="empty">'+$('#scene').outerHTML.replace('id="scene"','').replace(/ style="[^"]*"/,'').replace(/id="(sky|paint|glass)"/g,'id="e$1"').replace(/url\(#(sky|paint|glass)\)/g,'url(#e$1)')+'<h2>Scan your first vehicle</h2><p class="soft">Take a photo of a car and hold to scan. New models land here.</p><div class="btns" style="justify-content:center"><button class="pri" id="eGo" style="flex:0 1 220px">Start spotting</button></div></div>'
+    :!list.length?'<p class="empty soft">No matching vehicles.</p>'
+    :'<div class="grid">'+list.map(c=>'<button class="car" type="button" data-id="'+esc(c.id)+'"><span class="ph">'+img(c.thumb)+'</span><span class="nm">'+esc(c.make+' '+c.model)+'</span><span class="row"><b class="grow">'+money(total(c))+'</b>'+rbadge(rarity(c.base))+'</span></button>').join('')+'</div>';
+  const g=$('#eGo');if(g)g.onclick=()=>go('spot');
+}
+function renderBoard(){
+  if(local||!db){$('#bNote').textContent='The leaderboard needs this page open in Claude while signed in.';$('#lb').innerHTML='';}
+  else{
+    $('#bNote').textContent=canBoard?'Ranked by garage value among everyone this page is shared with.':'You can see the leaderboard, but your score can\u2019t be posted: ask the page owner for Contributor access.';
+    const nm=b=>b.id===uid?'You':(names[b.id]||'Spotter');
+    $('#lb').innerHTML=board.length?board.map((b,i)=>'<li class="'+(b.id===uid?'me':'')+'"><span class="rk">'+(i+1)+'</span><span><div class="who">'+esc(nm(b))+'</div><div class="sub">'+esc((+b.cars||0)+' cars'+(b.best?' \u00b7 best '+b.best:'')+(b.streak?' \u00b7 '+b.streak+'-day streak':''))+'</div></span><span class="v">'+esc(money(+b.value||0))+'</span></li>').join('')
+      :'<li><span></span><span class="soft">No scores yet. Spot a car to take first place.</span><span></span></li>';
+    const i=board.findIndex(b=>b.id===uid);
+    $('#nemesis').innerHTML=i>0?'<div class="card" style="margin-bottom:12px"><b>Nemesis: '+esc(nm(board[i-1]))+'</b><div class="soft">'+esc(money((+board[i-1].value||0)-garageValue()+1))+' to pass them for #'+i+'</div></div>':i===0&&board.length>1?'<div class="card" style="margin-bottom:12px"><b>You\u2019re in first place.</b></div>':'';
+  }
+  const best=[...cars].sort((a,b)=>total(b)-total(a))[0];
+  const recs=[['Garage value',dollars(garageValue())],['Cars collected',cars.length],['Best spot',best?best.make+' '+best.model:'\u2014'],
+    ['Longest streak',Math.max(meta.best||0,streakDays(meta.days))+' days'],['Bounty earnings',dollars(meta.cash)],
+    ['Legendary or Mythic',cars.filter(c=>c.base>=250000).length]];
+  $('#recs').innerHTML=recs.map(r=>'<div class="card"><span class="soft">'+r[0]+'</span><b>'+esc(r[1])+'</b></div>').join('');
+}
+function renderAll(){renderSide();renderGarage();renderBoard();updateHold()}
+
+$('#rtab').innerHTML=RAR.map(r=>'<tr><td>'+rbadge(r)+'</td><td>'+(r.min?money(r.min)+'+':'Any')+'</td><td>+'+money(r.bonus)+'</td></tr>').join('');
+$('#rchips').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;filt=b.dataset.r===''?null:+b.dataset.r;renderGarage()});
+$('#gList').addEventListener('click',e=>{const b=e.target.closest('.car');if(b)showCar(b.dataset.id)});
+$('#q').addEventListener('input',renderGarage);$('#sort').addEventListener('change',renderGarage);
+$('#streak').onclick=()=>go('bounties');
+
+/* reset countdown */
+const fmt=s=>[s/3600|0,(s%3600)/60|0,s%60|0].map(x=>String(x).padStart(2,'0')).join(':');
+let lastDay=dayKey();
+setInterval(()=>{const n=new Date(),m=new Date(n);m.setHours(24,0,0,0);const t='Resets in '+fmt((m-n)/1000);
+  $('#reset').textContent=t;$('#sideReset').textContent=t;if(dayKey()!==lastDay){lastDay=dayKey();renderAll()}},1000);
+
+/* ---------- views ---------- */
+const VIEWS=['spot','garage','board','bounties'];
+function go(v,push=true){if(!VIEWS.includes(v))v='spot';
+  for(const x of VIEWS)$('#v-'+x).hidden=x!==v;
+  document.querySelectorAll('.tabs button').forEach(b=>b.dataset.v===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
+  $('#main').scrollTop=0;if(push&&location.hash!=='#'+v)location.hash=v==='spot'?'':v}
+document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b.dataset.v)});
+addEventListener('hashchange',()=>go(location.hash.slice(1),false));
+go(location.hash.slice(1),false);
+renderAll();
+init();
+let toastT;function toast(t){const el=$('#toast');el.textContent=t;el.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>el.hidden=true,3600)}
+}
+</script>
+</body>
+</html>
